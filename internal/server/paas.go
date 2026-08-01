@@ -68,10 +68,10 @@ func (s *PaaSServer) DeployContainer(ctx context.Context, req *pb.DeployContaine
 			"projectName": req.Project,
 			"serviceName": req.Service,
 			"resources": map[string]any{
-				"cpuLimit":           req.Resources.CpuLimit,
-				"cpuReservation":     0,
-				"memoryLimit":        req.Resources.MemoryLimit,
-				"memoryReservation":  0,
+				"cpuLimit":          req.Resources.CpuLimit,
+				"cpuReservation":    req.Resources.CpuReservation,
+				"memoryLimit":       req.Resources.MemoryLimit,
+				"memoryReservation": req.Resources.MemoryReservation,
 			},
 		}, nil)
 		if err != nil {
@@ -585,15 +585,43 @@ func (s *PaaSServer) UpdateResources(ctx context.Context, req *pb.UpdateResource
 		"serviceName": req.Service,
 		"resources": map[string]any{
 			"cpuLimit":          req.Resources.CpuLimit,
-			"cpuReservation":    0,
+			"cpuReservation":    req.Resources.CpuReservation,
 			"memoryLimit":       req.Resources.MemoryLimit,
-			"memoryReservation": 0,
+			"memoryReservation": req.Resources.MemoryReservation,
 		},
 	}, nil)
 	if err != nil {
 		return nil, err
 	}
 	return &pb.UpdateResourcesResponse{Success: true}, nil
+}
+
+func (s *PaaSServer) UpdateDeploy(ctx context.Context, req *pb.UpdateDeployRequest) (*pb.UpdateDeployResponse, error) {
+	svcType := req.ServiceType
+	if svcType == "" {
+		svcType = "app"
+	}
+	route := fmt.Sprintf("services.%s.updateDeploy", svcType)
+
+	deploy := map[string]any{
+		"replicas":     req.Replicas,
+		"zeroDowntime": req.ZeroDowntime,
+	}
+	if req.Command != "" {
+		deploy["command"] = req.Command
+	} else {
+		deploy["command"] = nil
+	}
+
+	err := s.ep.Call(ctx, route, map[string]any{
+		"projectName": req.Project,
+		"serviceName": req.Service,
+		"deploy":      deploy,
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.UpdateDeployResponse{Success: true}, nil
 }
 
 // sanitizeCompose strips "ports:" from compose content, keeps "expose:"

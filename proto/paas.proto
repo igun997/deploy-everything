@@ -50,6 +50,9 @@ service PaaS {
 
   // Update resource limits
   rpc UpdateResources(UpdateResourcesRequest) returns (UpdateResourcesResponse);
+
+  // Update deploy config (replicas, zero-downtime, command)
+  rpc UpdateDeploy(UpdateDeployRequest) returns (UpdateDeployResponse);
 }
 
 // --- Deploy Container ---
@@ -261,8 +264,10 @@ message ScaleServiceResponse {
 // --- Resources ---
 
 message ResourceLimits {
-  double cpu_limit = 1;      // CPU cores
-  double memory_limit = 2;   // Memory in MB
+  double cpu_limit = 1;           // CPU cores max (e.g. 2.0 = 2 cores)
+  double cpu_reservation = 2;     // CPU cores reserved/guaranteed
+  double memory_limit = 3;        // Memory max in MB
+  double memory_reservation = 4;  // Memory reserved/guaranteed in MB
 }
 
 message UpdateResourcesRequest {
@@ -273,5 +278,20 @@ message UpdateResourcesRequest {
 }
 
 message UpdateResourcesResponse {
+  bool success = 1;
+}
+
+// --- Deploy Config ---
+
+message UpdateDeployRequest {
+  string project = 1;
+  string service = 2;
+  string service_type = 3;
+  int32 replicas = 4;
+  bool zero_downtime = 5;
+  string command = 6;            // custom start command (optional)
+}
+
+message UpdateDeployResponse {
   bool success = 1;
 }

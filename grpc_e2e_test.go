@@ -388,21 +388,23 @@ func TestGRPC_UpdateResources(t *testing.T) {
 		Project: project, Service: service, ServiceType: "app",
 	})
 
-	// Deploy with resources
+	// Deploy with resources (limit + reservation)
 	_, err := client.DeployContainer(ctx, &pb.DeployContainerRequest{
 		Project: project,
 		Service: service,
 		Image:   "nginx:alpine",
 		Port:    80,
 		Resources: &pb.ResourceLimits{
-			CpuLimit:    0.5,
-			MemoryLimit: 256,
+			CpuLimit:          1.0,
+			CpuReservation:    0.25,
+			MemoryLimit:       512,
+			MemoryReservation: 128,
 		},
 	})
 	if err != nil {
 		t.Fatalf("DeployContainer: %v", err)
 	}
-	t.Log("  ✓ deployed with cpu=0.5, mem=256MB")
+	t.Log("  ✓ deployed with cpu=1.0/0.25, mem=512/128")
 
 	// Update resources
 	_, err = client.UpdateResources(ctx, &pb.UpdateResourcesRequest{
@@ -410,14 +412,29 @@ func TestGRPC_UpdateResources(t *testing.T) {
 		Service:     service,
 		ServiceType: "app",
 		Resources: &pb.ResourceLimits{
-			CpuLimit:    1.0,
-			MemoryLimit: 512,
+			CpuLimit:          2.0,
+			CpuReservation:    0.5,
+			MemoryLimit:       1024,
+			MemoryReservation: 256,
 		},
 	})
 	if err != nil {
 		t.Fatalf("UpdateResources: %v", err)
 	}
-	t.Log("  ✓ updated to cpu=1.0, mem=512MB")
+	t.Log("  ✓ updated to cpu=2.0/0.5, mem=1024/256")
+
+	// Update deploy config
+	_, err = client.UpdateDeploy(ctx, &pb.UpdateDeployRequest{
+		Project:      project,
+		Service:      service,
+		ServiceType:  "app",
+		Replicas:     2,
+		ZeroDowntime: true,
+	})
+	if err != nil {
+		t.Fatalf("UpdateDeploy: %v", err)
+	}
+	t.Log("  ✓ deploy config: replicas=2, zeroDowntime=true")
 
 	// Cleanup
 	_, err = client.DestroyService(ctx, &pb.DestroyServiceRequest{

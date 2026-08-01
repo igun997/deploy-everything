@@ -34,6 +34,7 @@ const (
 	PaaS_GetLogs_FullMethodName          = "/paas.PaaS/GetLogs"
 	PaaS_ScaleService_FullMethodName     = "/paas.PaaS/ScaleService"
 	PaaS_UpdateResources_FullMethodName  = "/paas.PaaS/UpdateResources"
+	PaaS_UpdateDeploy_FullMethodName     = "/paas.PaaS/UpdateDeploy"
 )
 
 // PaaSClient is the client API for PaaS service.
@@ -72,6 +73,8 @@ type PaaSClient interface {
 	ScaleService(ctx context.Context, in *ScaleServiceRequest, opts ...grpc.CallOption) (*ScaleServiceResponse, error)
 	// Update resource limits
 	UpdateResources(ctx context.Context, in *UpdateResourcesRequest, opts ...grpc.CallOption) (*UpdateResourcesResponse, error)
+	// Update deploy config (replicas, zero-downtime, command)
+	UpdateDeploy(ctx context.Context, in *UpdateDeployRequest, opts ...grpc.CallOption) (*UpdateDeployResponse, error)
 }
 
 type paaSClient struct {
@@ -232,6 +235,16 @@ func (c *paaSClient) UpdateResources(ctx context.Context, in *UpdateResourcesReq
 	return out, nil
 }
 
+func (c *paaSClient) UpdateDeploy(ctx context.Context, in *UpdateDeployRequest, opts ...grpc.CallOption) (*UpdateDeployResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpdateDeployResponse)
+	err := c.cc.Invoke(ctx, PaaS_UpdateDeploy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PaaSServer is the server API for PaaS service.
 // All implementations must embed UnimplementedPaaSServer
 // for forward compatibility.
@@ -268,6 +281,8 @@ type PaaSServer interface {
 	ScaleService(context.Context, *ScaleServiceRequest) (*ScaleServiceResponse, error)
 	// Update resource limits
 	UpdateResources(context.Context, *UpdateResourcesRequest) (*UpdateResourcesResponse, error)
+	// Update deploy config (replicas, zero-downtime, command)
+	UpdateDeploy(context.Context, *UpdateDeployRequest) (*UpdateDeployResponse, error)
 	mustEmbedUnimplementedPaaSServer()
 }
 
@@ -322,6 +337,9 @@ func (UnimplementedPaaSServer) ScaleService(context.Context, *ScaleServiceReques
 }
 func (UnimplementedPaaSServer) UpdateResources(context.Context, *UpdateResourcesRequest) (*UpdateResourcesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpdateResources not implemented")
+}
+func (UnimplementedPaaSServer) UpdateDeploy(context.Context, *UpdateDeployRequest) (*UpdateDeployResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateDeploy not implemented")
 }
 func (UnimplementedPaaSServer) mustEmbedUnimplementedPaaSServer() {}
 func (UnimplementedPaaSServer) testEmbeddedByValue()              {}
@@ -614,6 +632,24 @@ func _PaaS_UpdateResources_Handler(srv interface{}, ctx context.Context, dec fun
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PaaS_UpdateDeploy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateDeployRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PaaSServer).UpdateDeploy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PaaS_UpdateDeploy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PaaSServer).UpdateDeploy(ctx, req.(*UpdateDeployRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PaaS_ServiceDesc is the grpc.ServiceDesc for PaaS service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -680,6 +716,10 @@ var PaaS_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UpdateResources",
 			Handler:    _PaaS_UpdateResources_Handler,
+		},
+		{
+			MethodName: "UpdateDeploy",
+			Handler:    _PaaS_UpdateDeploy_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
