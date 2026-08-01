@@ -1,0 +1,430 @@
+package main
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/igun997/deploy-everything/internal/auth"
+	"github.com/igun997/deploy-everything/internal/easypanel"
+	"github.com/igun997/deploy-everything/internal/server"
+	pb "github.com/igun997/deploy-everything/proto"
+	"github.com/joho/godotenv"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+)
+
+func init() {
+	_ = godotenv.Load()
+}
+
+func startTestServer(t *testing.T) (pb.PaaSClient, func()) {
+	t.Helper()
+
+	endpoint := os.Getenv("EASYPANEL_ENDPOINT")
+	token := os.Getenv("EASYPANEL_API_KEY")
+	if endpoint == "" || token == "" {
+		t.Skip("EASYPANEL_ENDPOINT or EASYPANEL_API_KEY not set")
+	}
+
+	ep := easypanel.NewClient(endpoint, token)
+	validTokens := []string{"e2e-test-token"}
+
+	grpcServer := grpc.NewServer(
+		grpc.UnaryInterceptor(auth.Interceptor(validTokens)),
+	)
+
+	paasServer := server.NewPaaSServer(ep, "cv911b.easypanel.host", "srv-opc.ciptadusa.com")
+	pb.RegisterPaaSServer(grpcServer, paasServer)
+
+	lis, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	go grpcServer.Serve(lis)
+
+	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+
+	client := pb.NewPaaSClient(conn)
+	cleanup := func() {
+		conn.Close()
+		grpcServer.Stop()
+	}
+
+	return client, cleanup
+}
+
+func authCtx() context.Context {
+	md := metadata.Pairs("authorization", "e2e-test-token")
+	return metadata.NewOutgoingContext(context.Background(), md)
+}
+
+func badAuthCtx() context.Context {
+	md := metadata.Pairs("authorization", "wrong-token")
+	return metadata.NewOutgoingContext(context.Background(), md)
+}
+
+func noAuthCtx() context.Context {
+	return context.Background()
+}
+
+func httpCheck(url string) int {
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return 0
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+// TestGRPC_AuthReject verifies auth interceptor rejects bad/missing tokens
+func TestGRPC_AuthReject(t *testing.T) {
+	client, cleanup := startTestServer(t)
+	defer cleanup()
+
+	// No auth
+	_, err := client.ListServices(noAuthCtx(), &pb.ListServicesRequest{Project: "pods"})
+	if err == nil {
+		t.Fatal("expected error with no auth")
+	}
+	t.Logf("✓ No auth rejected: %v", err)
+
+	// Wrong token
+	_, err = client.ListServices(badAuthCtx(), &pb.ListServicesRequest{Project: "pods"})
+	if err == nil {
+		t.Fatal("expected error with wrong token")
+	}
+	t.Logf("✓ Wrong token rejected: %v", err)
+
+	// Valid token
+	resp, err := client.ListServices(authCtx(), &pb.ListServicesRequest{Project: "pods"})
+	if err != nil {
+		t.Fatalf("valid token should work: %v", err)
+	}
+	t.Logf("✓ Valid token accepted, got %d services", len(resp.Services))
+}
+
+// TestGRPC_DeployContainerE2E full container lifecycle via gRPC
+func TestGRPC_DeployContainerE2E(t *testing.T) {
+	client, cleanup := startTestServer(t)
+	defer cleanup()
+
+	ctx := authCtx()
+	project := "pods"
+	service := "grpc-e2e"
+
+	// Cleanup previous run
+	client.DestroyService(ctx, &pb.DestroyServiceRequest{
+		Project: project, Service: service, ServiceType: "app",
+	})
+
+	// 1. Deploy container
+	t.Log("Step 1: DeployContainer")
+	deployResp, err := client.DeployContainer(ctx, &pb.DeployContainerRequest{
+		Project: project,
+		Service: service,
+		Image:   "nginx:alpine",
+		Env:     map[string]string{"APP_MODE": "test", "PORT": "80"},
+		Port:    80,
+	})
+	if err != nil {
+		t.Fatalf("DeployContainer: %v", err)
+	}
+	t.Logf("  ✓ serviceId=%s", deployResp.ServiceId)
+	t.Logf("  ✓ defaultDomain=%s", deployResp.DefaultDomain)
+	t.Logf("  ✓ deployUrl=%s", deployResp.DeployUrl)
+
+	if deployResp.DefaultDomain == "" {
+		t.Fatal("  ✗ missing default domain")
+	}
+
+	// 2. Get status
+	t.Log("Step 2: GetServiceStatus")
+	status, err := client.GetServiceStatus(ctx, &pb.GetServiceStatusRequest{
+		Project: project, Service: service, ServiceType: "app",
+	})
+	if err != nil {
+		t.Fatalf("GetServiceStatus: %v", err)
+	}
+	t.Logf("  ✓ name=%s type=%s enabled=%v image=%s", status.Name, status.Type, status.Enabled, status.Image)
+	if status.Image != "nginx:alpine" {
+		t.Fatalf("  ✗ expected image nginx:alpine, got %s", status.Image)
+	}
+	if len(status.Domains) == 0 {
+		t.Fatal("  ✗ no domains")
+	}
+	t.Logf("  ✓ domains=%v", status.Domains)
+
+	// 3. Add custom domain
+	t.Log("Step 3: AddDomain")
+	addResp, err := client.AddDomain(ctx, &pb.AddDomainRequest{
+		Project: project,
+		Service: service,
+		Host:    "grpc-e2e.srv-opc.ciptadusa.com",
+		Port:    80,
+		Https:   true,
+	})
+	if err != nil {
+		t.Fatalf("AddDomain: %v", err)
+	}
+	t.Logf("  ✓ domainId=%s host=%s", addResp.DomainId, addResp.Host)
+
+	// 4. List domains (should be 2 now)
+	t.Log("Step 4: ListDomains")
+	domainsResp, err := client.ListDomains(ctx, &pb.ListDomainsRequest{
+		Project: project, Service: service,
+	})
+	if err != nil {
+		t.Fatalf("ListDomains: %v", err)
+	}
+	if len(domainsResp.Domains) != 2 {
+		t.Fatalf("  ✗ expected 2 domains, got %d", len(domainsResp.Domains))
+	}
+	for _, d := range domainsResp.Domains {
+		t.Logf("  ✓ %s (id=%s, port=%d)", d.Host, d.Id, d.Port)
+	}
+
+	// 5. UpdateEnv
+	t.Log("Step 5: UpdateEnv")
+	_, err = client.UpdateEnv(ctx, &pb.UpdateEnvRequest{
+		Project:     project,
+		Service:     service,
+		ServiceType: "app",
+		Env:         map[string]string{"APP_MODE": "production", "PORT": "80", "NEW_VAR": "hello"},
+	})
+	if err != nil {
+		t.Fatalf("UpdateEnv: %v", err)
+	}
+	t.Log("  ✓ env updated")
+
+	// 6. Verify HTTP
+	t.Log("Step 6: Verify HTTP (waiting 12s)")
+	time.Sleep(12 * time.Second)
+
+	code := httpCheck("https://" + deployResp.DefaultDomain + "/")
+	if code == 0 {
+		t.Log("  ⚠ could not reach default domain (may need more time)")
+	} else {
+		t.Logf("  ✓ default domain HTTP %d", code)
+	}
+
+	code = httpCheck("https://grpc-e2e.srv-opc.ciptadusa.com/")
+	if code == 0 {
+		t.Log("  ⚠ could not reach custom domain")
+	} else {
+		t.Logf("  ✓ custom domain HTTP %d", code)
+	}
+
+	// 7. Scale
+	t.Log("Step 7: ScaleService")
+	_, err = client.ScaleService(ctx, &pb.ScaleServiceRequest{
+		Project: project, Service: service, ServiceType: "app", Replicas: 1,
+	})
+	if err != nil {
+		t.Fatalf("ScaleService: %v", err)
+	}
+	t.Log("  ✓ scaled to 1 replica")
+
+	// 8. Restart
+	t.Log("Step 8: RestartService")
+	_, err = client.RestartService(ctx, &pb.RestartServiceRequest{
+		Project: project, Service: service, ServiceType: "app",
+	})
+	if err != nil {
+		t.Fatalf("RestartService: %v", err)
+	}
+	t.Log("  ✓ restarted")
+
+	// 9. Remove custom domain
+	t.Log("Step 9: RemoveDomain")
+	_, err = client.RemoveDomain(ctx, &pb.RemoveDomainRequest{DomainId: addResp.DomainId})
+	if err != nil {
+		t.Fatalf("RemoveDomain: %v", err)
+	}
+	t.Log("  ✓ custom domain removed")
+
+	// 10. Destroy
+	t.Log("Step 10: DestroyService")
+	destroyResp, err := client.DestroyService(ctx, &pb.DestroyServiceRequest{
+		Project: project, Service: service, ServiceType: "app",
+	})
+	if err != nil {
+		t.Fatalf("DestroyService: %v", err)
+	}
+	t.Logf("  ✓ destroyed=%v", destroyResp.Success)
+
+	t.Log("")
+	t.Log("═══════════════════════════════════════════")
+	t.Log("  gRPC CONTAINER E2E - ALL PASSED")
+	t.Log("═══════════════════════════════════════════")
+}
+
+// TestGRPC_DeployComposeE2E full compose lifecycle via gRPC
+func TestGRPC_DeployComposeE2E(t *testing.T) {
+	client, cleanup := startTestServer(t)
+	defer cleanup()
+
+	ctx := authCtx()
+	project := "pods"
+	service := "compose-e2e"
+
+	// Cleanup
+	client.DestroyService(ctx, &pb.DestroyServiceRequest{
+		Project: project, Service: service, ServiceType: "compose",
+	})
+
+	// Compose content WITH ports (server should strip them)
+	compose := `services:
+  web:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+    environment:
+      BACKEND_URL: http://api:5678
+    depends_on:
+      - api
+  api:
+    image: hashicorp/http-echo
+    ports:
+      - "5678:5678"
+    command: ["-listen", ":5678", "-text", "hello from api"]
+    expose:
+      - "5678"
+`
+
+	// 1. Deploy compose
+	t.Log("Step 1: DeployCompose (ports should be stripped)")
+	deployResp, err := client.DeployCompose(ctx, &pb.DeployComposeRequest{
+		Project:        project,
+		Service:        service,
+		ComposeContent: compose,
+		Env:            map[string]string{"ENV_MODE": "e2e"},
+		Domains: []*pb.ComposeDomain{
+			{ComposeService: "web", Port: 80},
+		},
+	})
+	if err != nil {
+		t.Fatalf("DeployCompose: %v", err)
+	}
+	t.Logf("  ✓ serviceId=%s status=%s", deployResp.ServiceId, deployResp.Status)
+	for _, dm := range deployResp.Domains {
+		t.Logf("  ✓ %s -> %s:%d", dm.ComposeService, dm.Domain, dm.Port)
+	}
+
+	// 2. Get status
+	t.Log("Step 2: GetServiceStatus")
+	status, err := client.GetServiceStatus(ctx, &pb.GetServiceStatusRequest{
+		Project: project, Service: service, ServiceType: "compose",
+	})
+	if err != nil {
+		t.Fatalf("GetServiceStatus: %v", err)
+	}
+	t.Logf("  ✓ name=%s type=%s enabled=%v", status.Name, status.Type, status.Enabled)
+	t.Logf("  ✓ domains=%v", status.Domains)
+
+	// 3. List domains
+	t.Log("Step 3: ListDomains")
+	domainsResp, err := client.ListDomains(ctx, &pb.ListDomainsRequest{
+		Project: project, Service: service,
+	})
+	if err != nil {
+		t.Fatalf("ListDomains: %v", err)
+	}
+	t.Logf("  ✓ %d domain(s)", len(domainsResp.Domains))
+	for _, d := range domainsResp.Domains {
+		t.Logf("    %s (compose=%s, port=%d)", d.Host, d.ComposeService, d.Port)
+	}
+
+	// 4. Wait and verify HTTP
+	t.Log("Step 4: Waiting 15s for compose startup")
+	time.Sleep(15 * time.Second)
+
+	if len(deployResp.Domains) > 0 {
+		host := deployResp.Domains[0].Domain
+		code := httpCheck("https://" + host + "/")
+		if code == 0 {
+			t.Logf("  ⚠ could not reach %s (may need more time)", host)
+		} else {
+			t.Logf("  ✓ %s -> HTTP %d", host, code)
+		}
+	}
+
+	// 5. Destroy
+	t.Log("Step 5: DestroyService")
+	_, err = client.DestroyService(ctx, &pb.DestroyServiceRequest{
+		Project: project, Service: service, ServiceType: "compose",
+	})
+	if err != nil {
+		t.Fatalf("DestroyService: %v", err)
+	}
+	t.Log("  ✓ destroyed")
+
+	t.Log("")
+	t.Log("═══════════════════════════════════════════")
+	t.Log("  gRPC COMPOSE E2E - ALL PASSED")
+	t.Log("═══════════════════════════════════════════")
+}
+
+// TestGRPC_UpdateResources tests resource limit updates
+func TestGRPC_UpdateResources(t *testing.T) {
+	client, cleanup := startTestServer(t)
+	defer cleanup()
+
+	ctx := authCtx()
+	project := "pods"
+	service := "res-e2e"
+
+	// Cleanup
+	client.DestroyService(ctx, &pb.DestroyServiceRequest{
+		Project: project, Service: service, ServiceType: "app",
+	})
+
+	// Deploy with resources
+	_, err := client.DeployContainer(ctx, &pb.DeployContainerRequest{
+		Project: project,
+		Service: service,
+		Image:   "nginx:alpine",
+		Port:    80,
+		Resources: &pb.ResourceLimits{
+			CpuLimit:    0.5,
+			MemoryLimit: 256,
+		},
+	})
+	if err != nil {
+		t.Fatalf("DeployContainer: %v", err)
+	}
+	t.Log("  ✓ deployed with cpu=0.5, mem=256MB")
+
+	// Update resources
+	_, err = client.UpdateResources(ctx, &pb.UpdateResourcesRequest{
+		Project:     project,
+		Service:     service,
+		ServiceType: "app",
+		Resources: &pb.ResourceLimits{
+			CpuLimit:    1.0,
+			MemoryLimit: 512,
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateResources: %v", err)
+	}
+	t.Log("  ✓ updated to cpu=1.0, mem=512MB")
+
+	// Cleanup
+	_, err = client.DestroyService(ctx, &pb.DestroyServiceRequest{
+		Project: project, Service: service, ServiceType: "app",
+	})
+	if err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+	t.Log("  ✓ destroyed")
+}

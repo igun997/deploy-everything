@@ -68,8 +68,10 @@ func (s *PaaSServer) DeployContainer(ctx context.Context, req *pb.DeployContaine
 			"projectName": req.Project,
 			"serviceName": req.Service,
 			"resources": map[string]any{
-				"cpuLimit":    req.Resources.CpuLimit,
-				"memoryLimit": req.Resources.MemoryLimit,
+				"cpuLimit":           req.Resources.CpuLimit,
+				"cpuReservation":     0,
+				"memoryLimit":        req.Resources.MemoryLimit,
+				"memoryReservation":  0,
 			},
 		}, nil)
 		if err != nil {
@@ -582,8 +584,10 @@ func (s *PaaSServer) UpdateResources(ctx context.Context, req *pb.UpdateResource
 		"projectName": req.Project,
 		"serviceName": req.Service,
 		"resources": map[string]any{
-			"cpuLimit":    req.Resources.CpuLimit,
-			"memoryLimit": req.Resources.MemoryLimit,
+			"cpuLimit":          req.Resources.CpuLimit,
+			"cpuReservation":    0,
+			"memoryLimit":       req.Resources.MemoryLimit,
+			"memoryReservation": 0,
 		},
 	}, nil)
 	if err != nil {
