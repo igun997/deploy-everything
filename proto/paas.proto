@@ -1,0 +1,277 @@
+syntax = "proto3";
+
+package paas;
+
+option go_package = "github.com/igun997/deploy-everything/proto";
+
+// PaaS service - container deployment platform
+service PaaS {
+  // Deploy a container from Docker image with auto-domain
+  rpc DeployContainer(DeployContainerRequest) returns (DeployContainerResponse);
+
+  // Deploy a full stack from docker-compose content
+  rpc DeployCompose(DeployComposeRequest) returns (DeployComposeResponse);
+
+  // Destroy a deployed service
+  rpc DestroyService(DestroyServiceRequest) returns (DestroyServiceResponse);
+
+  // Get service status and info
+  rpc GetServiceStatus(GetServiceStatusRequest) returns (GetServiceStatusResponse);
+
+  // List all services for a project/tenant
+  rpc ListServices(ListServicesRequest) returns (ListServicesResponse);
+
+  // Add custom domain to a service
+  rpc AddDomain(AddDomainRequest) returns (AddDomainResponse);
+
+  // Remove a domain from a service
+  rpc RemoveDomain(RemoveDomainRequest) returns (RemoveDomainResponse);
+
+  // List domains for a service
+  rpc ListDomains(ListDomainsRequest) returns (ListDomainsResponse);
+
+  // Update environment variables
+  rpc UpdateEnv(UpdateEnvRequest) returns (UpdateEnvResponse);
+
+  // Restart a service
+  rpc RestartService(RestartServiceRequest) returns (RestartServiceResponse);
+
+  // Stop a service
+  rpc StopService(StopServiceRequest) returns (StopServiceResponse);
+
+  // Start a service
+  rpc StartService(StartServiceRequest) returns (StartServiceResponse);
+
+  // Get service logs
+  rpc GetLogs(GetLogsRequest) returns (GetLogsResponse);
+
+  // Scale service (replicas)
+  rpc ScaleService(ScaleServiceRequest) returns (ScaleServiceResponse);
+
+  // Update resource limits
+  rpc UpdateResources(UpdateResourcesRequest) returns (UpdateResourcesResponse);
+}
+
+// --- Deploy Container ---
+
+message DeployContainerRequest {
+  string project = 1;       // tenant/project name
+  string service = 2;       // service name
+  string image = 3;         // Docker image (e.g. nginx:alpine)
+  map<string, string> env = 4;  // environment variables
+  int32 port = 5;           // container port to expose (default 80)
+  string custom_domain = 6; // optional custom domain
+  ResourceLimits resources = 7; // optional resource limits
+}
+
+message DeployContainerResponse {
+  string service_id = 1;
+  string default_domain = 2;  // auto-assigned default domain
+  string custom_domain = 3;   // custom domain if requested
+  string deploy_url = 4;      // webhook URL for redeployment
+  string status = 5;
+}
+
+// --- Deploy Compose ---
+
+message DeployComposeRequest {
+  string project = 1;
+  string service = 2;
+  string compose_content = 3;  // docker-compose.yml content
+  map<string, string> env = 4; // env vars injected into compose
+  repeated ComposeDomain domains = 5; // domain mappings per compose service
+}
+
+message ComposeDomain {
+  string compose_service = 1;  // e.g. "wordpress", "adminer"
+  int32 port = 2;              // internal port of that compose service
+  string custom_domain = 3;    // optional custom domain
+}
+
+message DeployComposeResponse {
+  string service_id = 1;
+  repeated DomainMapping domains = 2;
+  string status = 3;
+}
+
+message DomainMapping {
+  string compose_service = 1;
+  string domain = 2;
+  int32 port = 3;
+}
+
+// --- Destroy ---
+
+message DestroyServiceRequest {
+  string project = 1;
+  string service = 2;
+  string service_type = 3;  // app, compose, mysql, etc.
+}
+
+message DestroyServiceResponse {
+  bool success = 1;
+}
+
+// --- Status ---
+
+message GetServiceStatusRequest {
+  string project = 1;
+  string service = 2;
+  string service_type = 3;
+}
+
+message GetServiceStatusResponse {
+  string name = 1;
+  string type = 2;
+  bool enabled = 3;
+  string image = 4;
+  string env = 5;
+  repeated string domains = 6;
+  string deploy_url = 7;
+}
+
+// --- List ---
+
+message ListServicesRequest {
+  string project = 1;
+}
+
+message ListServicesResponse {
+  repeated ServiceInfo services = 1;
+}
+
+message ServiceInfo {
+  string name = 1;
+  string type = 2;
+  bool enabled = 3;
+  string image = 4;
+}
+
+// --- Domains ---
+
+message AddDomainRequest {
+  string project = 1;
+  string service = 2;
+  string host = 3;
+  int32 port = 4;               // target port (default 80)
+  string compose_service = 5;   // for compose services
+  bool https = 6;
+}
+
+message AddDomainResponse {
+  string domain_id = 1;
+  string host = 2;
+}
+
+message RemoveDomainRequest {
+  string domain_id = 1;
+}
+
+message RemoveDomainResponse {
+  bool success = 1;
+}
+
+message ListDomainsRequest {
+  string project = 1;
+  string service = 2;
+}
+
+message ListDomainsResponse {
+  repeated DomainInfo domains = 1;
+}
+
+message DomainInfo {
+  string id = 1;
+  string host = 2;
+  bool https = 3;
+  string path = 4;
+  int32 port = 5;
+  string compose_service = 6;
+}
+
+// --- Env ---
+
+message UpdateEnvRequest {
+  string project = 1;
+  string service = 2;
+  string service_type = 3;
+  map<string, string> env = 4;
+}
+
+message UpdateEnvResponse {
+  bool success = 1;
+}
+
+// --- Lifecycle ---
+
+message RestartServiceRequest {
+  string project = 1;
+  string service = 2;
+  string service_type = 3;
+}
+
+message RestartServiceResponse {
+  bool success = 1;
+}
+
+message StopServiceRequest {
+  string project = 1;
+  string service = 2;
+  string service_type = 3;
+}
+
+message StopServiceResponse {
+  bool success = 1;
+}
+
+message StartServiceRequest {
+  string project = 1;
+  string service = 2;
+  string service_type = 3;
+}
+
+message StartServiceResponse {
+  bool success = 1;
+}
+
+// --- Logs ---
+
+message GetLogsRequest {
+  string project = 1;
+  string service = 2;
+}
+
+message GetLogsResponse {
+  string logs = 1;
+}
+
+// --- Scale ---
+
+message ScaleServiceRequest {
+  string project = 1;
+  string service = 2;
+  string service_type = 3;
+  int32 replicas = 4;
+}
+
+message ScaleServiceResponse {
+  bool success = 1;
+}
+
+// --- Resources ---
+
+message ResourceLimits {
+  double cpu_limit = 1;      // CPU cores
+  double memory_limit = 2;   // Memory in MB
+}
+
+message UpdateResourcesRequest {
+  string project = 1;
+  string service = 2;
+  string service_type = 3;
+  ResourceLimits resources = 4;
+}
+
+message UpdateResourcesResponse {
+  bool success = 1;
+}
