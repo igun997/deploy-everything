@@ -51,6 +51,7 @@ jobs:
     needs: verify
     outputs:
       version: ${{ steps.v.outputs.version }}
+      image_tag: ${{ steps.v.outputs.image_tag }}
       is_release: ${{ steps.v.outputs.is_release }}
       commit: ${{ steps.v.outputs.commit }}
       build_date: ${{ steps.v.outputs.build_date }}
@@ -60,10 +61,15 @@ jobs:
       - id: v
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            echo "version=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+            tag="${GITHUB_REF#refs/tags/}"
+            echo "version=${tag}" >> "$GITHUB_OUTPUT"
+            # docker/metadata-action strips the leading "v" from semver tags,
+            # so image tags are 1.2.3 while the git tag is v1.2.3.
+            echo "image_tag=${tag#v}" >> "$GITHUB_OUTPUT"
             echo "is_release=true" >> "$GITHUB_OUTPUT"
           else
             echo "version=dev" >> "$GITHUB_OUTPUT"
+            echo "image_tag=dev" >> "$GITHUB_OUTPUT"
             echo "is_release=false" >> "$GITHUB_OUTPUT"
           fi
           echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
@@ -251,8 +257,8 @@ jobs:
             ## Container images
 
             ```bash
-            docker pull ${{ env.SERVER_IMAGE }}:${{ needs.meta.outputs.version }}
-            docker pull ${{ env.CLI_IMAGE }}:${{ needs.meta.outputs.version }}
+            docker pull ${{ env.SERVER_IMAGE }}:${{ needs.meta.outputs.image_tag }}
+            docker pull ${{ env.CLI_IMAGE }}:${{ needs.meta.outputs.image_tag }}
             ```
 
             Platforms: `linux/amd64`, `linux/arm64`.
