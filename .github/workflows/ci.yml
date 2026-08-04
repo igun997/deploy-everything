@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Lint, test, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: gofmt
+        run: |
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then
+            echo "::error::gofmt required on:"; echo "$out"; exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go build (both binaries)
+        run: make build
+
+      # Integration tests self-skip when EASYPANEL_ENDPOINT / EASYPANEL_API_KEY are absent.
+      - name: go test
+        run: go test ./... -count=1
+
+  docker:
+    name: Docker build (no push)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build server image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: server
+          push: false
+          load: true
+          tags: deploy-everything:pr-${{ github.event.pull_request.number || 'manual' }}
+          build-args: |
+            VERSION=pr-${{ github.event.pull_request.number || 'manual' }}
+            COMMIT=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build CLI image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: cli
+          push: false
+          load: true
+          tags: deploy-everything-cli:pr-${{ github.event.pull_request.number || 'manual' }}
+          build-args: |
+            VERSION=pr-${{ github.event.pull_request.number || 'manual' }}
+            COMMIT=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test images
+        run: |
+          docker run --rm deploy-everything-cli:pr-${{ github.event.pull_request.number || 'manual' }} version
+          docker run --rm deploy-everything:pr-${{ github.event.pull_request.number || 'manual' }} version

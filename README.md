@@ -260,6 +260,7 @@ grpcurl -plaintext -H "authorization: your-token" -d '{
 │   ├── license.go              # CLI: license info
 │   ├── wordpress.go            # CLI: WordPress shortcuts
 │   ├── whoami.go               # CLI: auth check
+│   ├── version.go              # CLI: version command (ldflags metadata)
 │   └── grpc-server/
 │       └── main.go             # gRPC server entrypoint
 ├── internal/
@@ -267,12 +268,20 @@ grpcurl -plaintext -H "authorization: your-token" -d '{
 │   │   └── interceptor.go     # gRPC auth interceptor (unary + stream)
 │   ├── easypanel/
 │   │   └── client.go          # Reusable Easypanel HTTP client
-│   └── server/
-│       └── paas.go            # PaaS gRPC service implementation
+│   ├── server/
+│   │   └── paas.go            # PaaS gRPC service implementation
+│   └── version/
+│       └── version.go         # Build metadata injected via -ldflags
 ├── proto/
 │   ├── paas.proto             # Protobuf service definition
 │   ├── paas.pb.go             # Generated message types
 │   └── paas_grpc.pb.go        # Generated gRPC stubs
+├── .github/workflows/
+│   ├── ci.yml                 # PR checks: fmt, vet, test, build, image build
+│   └── release.yml            # master -> :dev images, tags -> release + binaries
+├── Dockerfile                 # Multi-stage, multi-arch (targets: server, cli)
+├── Makefile                   # build / test / cross / docker targets
+├── .dockerignore
 ├── grpc_e2e_test.go           # E2E tests (live panel)
 ├── .env.example               # Environment template
 ├── .gitignore
@@ -322,6 +331,84 @@ protoc --go_out=. --go_opt=paths=source_relative \
        proto/paas.proto
 ```
 
+---
+
+## Build & Docker
+
+### Local builds (Makefile)
+
+```bash
+make help          # list targets
+make build         # both binaries -> dist/ (version metadata injected)
+make build-cross   # linux/darwin/windows, amd64+arm64 -> dist/
+make test          # go test ./... (integration tests skip without EASYPANEL_* env)
+make vet fmt-check # static checks, same as CI
+make docker        # local server image  -> ghcr.io/igun997/deploy-everything:dev
+make docker-cli    # local CLI image     -> ghcr.io/igun997/deploy-everything-cli:dev
+make docker-buildx PUSH=1   # multi-arch (linux/amd64+arm64) build and push
+```
+
+Version metadata is injected at link time into `internal/version`:
+
+```bash
+./dist/deploy-everything version
+# v1.2.3 (commit a1b2c3d, built 2026-01-01T00:00:00Z, linux/amd64, go1.25.0)
+./dist/grpc-server version
+```
+
+### Images
+
+One `Dockerfile`, two final stages, both distroless + static (`CGO_ENABLED=0`), running as `nonroot`:
+
+| Stage | Image | Entrypoint |
+|-------|-------|------------|
+| `server` (default) | `ghcr.io/igun997/deploy-everything` | `grpc-server` (port 50051; CLI also included) |
+| `cli` | `ghcr.io/igun997/deploy-everything-cli` | `deploy-everything` |
+
+```bash
+# Run the gRPC server
+docker run --rm -p 50051:50051 --env-file .env \
+  ghcr.io/igun997/deploy-everything:dev
+
+# Run a CLI command
+docker run --rm --env-file .env \
+  ghcr.io/igun997/deploy-everything-cli:dev projects list
+```
+
+---
+
+## CI/CD
+
+| Workflow | Trigger | Does |
+|----------|---------|------|
+| `.github/workflows/ci.yml` | pull request → `master` | `gofmt` check, `go vet`, build both binaries, `go test`, build both images (no push) + `version` smoke test |
+| `.github/workflows/release.yml` | push to `master`, tag `v*` | verify → multi-arch image build/push to GHCR (+ SBOM, provenance attestation); on tags also cross-compiled archives attached to a GitHub Release |
+
+### Image tagging policy
+
+| Git event | Image tags |
+|-----------|-----------|
+| push/merge to `master` | `dev`, `dev-<short-sha>` |
+| tag `v0.0.1` (any `0.x.y`) | `0.0.1`, `0.0`, `latest` |
+| tag `v1.2.3` | `1.2.3`, `1.2`, `1`, `latest` |
+| pre-release tag `v1.2.3-rc1` | `1.2.3-rc1` only (no `latest`, no `1.2`/`1`) |
+
+So `:dev` always points at the current `master`, `:latest` always points at the newest stable release.
+
+`0.x.y` tags intentionally get no major-only tag — `docker/metadata-action` skips `{{major}}` for `0.x` because semver treats it as initial development with no compatibility guarantee.
+
+### Cutting a release
+
+```bash
+git tag -a v1.2.3 -m "v1.2.3"
+git push origin v1.2.3
+```
+
+That publishes `ghcr.io/igun997/deploy-everything:1.2.3` (+ `1.2`, `1`, `latest`), the matching `-cli` image, and a GitHub Release with `tar.gz`/`zip` archives plus `checksums.txt` for linux/darwin (amd64+arm64) and windows/amd64.
+
+No secrets needed — GHCR push uses the built-in `GITHUB_TOKEN`. Packages inherit repo visibility on first publish; make them public in the repo's package settings if desired.
+
 ## License
 
 MIT
+
