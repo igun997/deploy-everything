@@ -59,6 +59,7 @@ cp .env.example .env
 |----------|----------|-------------|
 | `EASYPANEL_ENDPOINT` | Yes | Easypanel panel URL (e.g. `https://panel.example.com`) |
 | `EASYPANEL_API_KEY` | Yes | Easypanel API key |
+| `EASYPANEL_HTTP_TIMEOUT` | No | Panel request timeout as Go duration (default `5m`; deploy calls block while images pull) |
 | `GRPC_PORT` | No | gRPC listen port (default: `50051`) |
 | `GRPC_AUTH_TOKENS` | Yes* | Comma-separated bearer tokens for gRPC clients |
 | `DEFAULT_DOMAIN` | Yes* | Easypanel wildcard domain (e.g. `xyz.easypanel.host`) |
@@ -105,12 +106,20 @@ export EASYPANEL_ENDPOINT EASYPANEL_API_KEY
 ./deploy-everything services restart <project> <service> <type>
 ./deploy-everything services inspect <project> <service> <type>
 
-# Environment
-./deploy-everything services set-env <project> <service> <type> "KEY1=val1\nKEY2=val2"
+# Environment (saves config, then automatically redeploys app/compose)
+./deploy-everything services set-env <project> <service> <type> "KEY1=val1" "KEY2=val2"
 
-# Compose
-./deploy-everything services compose-set <project> <service> <docker-compose.yml>
-./deploy-everything services compose-deploy <project> <service>
+# App sources (all save, then automatically redeploy)
+./deploy-everything services set-git <project> <service> <repo> <ref> [--path /]
+./deploy-everything services set-github <project> <service> <owner> <repo> <ref> [--path /]
+./deploy-everything services set-dockerfile <project> <service> '<Dockerfile content>'
+
+# Compose sources (save, then automatically redeploy)
+./deploy-everything services set-source-inline <project> <service> docker-compose.yml '<compose content>'
+./deploy-everything services set-source-git-compose <project> <service> <repo> <ref> docker-compose.yml [--root-path /]
+
+# Logs
+./deploy-everything services logs <project> <service> [--type app|compose] [--compose-service web] [--limit 200]
 
 # WordPress
 ./deploy-everything wordpress create <project> <service>
@@ -121,8 +130,11 @@ export EASYPANEL_ENDPOINT EASYPANEL_API_KEY
 
 ```bash
 ./deploy-everything domains list <project> <service>
-./deploy-everything domains create <project> <service> <host> [--port 80] [--https]
-./deploy-everything domains delete <id>
+./deploy-everything domains create <project> <service> <host> [--type app|compose] [--compose-service web] [--port 80] [--https]
+./deploy-everything domains delete <project> <service> <type> <domain-id>
+
+# Domain create/delete automatically redeploys the target app/compose service.
+# Easypanel applies domain routing only while generating deployment config.
 ```
 
 ### Other Commands
@@ -176,7 +188,7 @@ Tokens are configured via `GRPC_AUTH_TOKENS` (comma-separated for multi-tenant).
 | `RestartService` | Restart service |
 | `StopService` | Stop service |
 | `StartService` | Start service |
-| `GetLogs` | Fetch service logs |
+| `GetLogs` | Fetch app/compose logs with structured entries and flat text |
 | `ScaleService` | Set replica count |
 | `UpdateResources` | Set CPU/memory limits |
 

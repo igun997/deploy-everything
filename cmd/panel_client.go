@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"time"
 )
 
@@ -18,11 +19,18 @@ type panelClient struct {
 }
 
 func newPanelClient() *panelClient {
+	timeout := 5 * time.Minute
+	if raw := os.Getenv("EASYPANEL_HTTP_TIMEOUT"); raw != "" {
+		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
+			timeout = parsed
+		}
+	}
 	return &panelClient{
 		baseURL: getEndpoint(),
 		token:   getAPIKey(),
 		httpClient: &http.Client{
-			Timeout: 30 * time.Second,
+			// deployService blocks while images pull/start; 30s was too short.
+			Timeout: timeout,
 		},
 	}
 }

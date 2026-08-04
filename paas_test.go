@@ -28,7 +28,7 @@ func newTestClient() *testClient {
 	return &testClient{
 		baseURL: os.Getenv("EASYPANEL_ENDPOINT"),
 		token:   os.Getenv("EASYPANEL_API_KEY"),
-		http:    &http.Client{Timeout: 60 * time.Second},
+		http:    &http.Client{Timeout: 5 * time.Minute}, // compose deploys block on image pulls
 	}
 }
 
@@ -75,11 +75,25 @@ const testProject = "pods"
 const testService = "nginx-e2e"
 const testImage = "nginx:alpine"
 
-// Default domain uses Easypanel's builtin wildcard: {project}-{service}.{defaultPanelDomain}
-const defaultPanelDomain = "cv911b.easypanel.host"
+// Domains come from the environment: DEFAULT_DOMAIN is the panel's builtin
+// wildcard ({project}-{service}.{DEFAULT_DOMAIN}) and CUSTOM_DOMAIN is your own.
+func defaultPanelDomainOrSkip(t *testing.T) string {
+	t.Helper()
+	v := os.Getenv("DEFAULT_DOMAIN")
+	if v == "" {
+		t.Skip("DEFAULT_DOMAIN not set")
+	}
+	return v
+}
 
-// Custom domain uses your own wildcard: *.srv-opc.ciptadusa.com
-const customBaseDomain = "srv-opc.ciptadusa.com"
+func customBaseDomainOrSkip(t *testing.T) string {
+	t.Helper()
+	v := os.Getenv("CUSTOM_DOMAIN")
+	if v == "" {
+		t.Skip("CUSTOM_DOMAIN not set")
+	}
+	return v
+}
 
 // TestPaaSFlow validates the full PaaS lifecycle:
 // 1. Create app service
@@ -97,6 +111,8 @@ func TestPaaSFlow(t *testing.T) {
 	}
 
 	c := newTestClient()
+	defaultPanelDomain := defaultPanelDomainOrSkip(t)
+	customBaseDomain := customBaseDomainOrSkip(t)
 
 	// Cleanup on failure
 	defer func() {

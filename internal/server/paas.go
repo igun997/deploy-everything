@@ -4,10 +4,24 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/igun997/deploy-everything/internal/easypanel"
 	pb "github.com/igun997/deploy-everything/proto"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"gopkg.in/yaml.v3"
 )
+
+// requireDeployConfigSupport rejects service types the panel does not expose
+// updateDeploy for. Only app services have this route.
+func requireDeployConfigSupport(svcType, action string) error {
+	if svcType != "app" {
+		return status.Errorf(codes.Unimplemented,
+			"the panel only exposes services.app.updateDeploy: cannot %s service type %q", action, svcType)
+	}
+	return nil
+}
 
 // PaaSServer implements the gRPC PaaS service
 type PaaSServer struct {
@@ -63,7 +77,7 @@ func (s *PaaSServer) DeployContainer(ctx context.Context, req *pb.DeployContaine
 	}
 
 	// 4. Set resources if provided
-	if req.Resources != nil && (req.Resources.CpuLimit > 0 || req.Resources.MemoryLimit > 0) {
+	if req.Resources != nil {
 		err = s.ep.Call(ctx, "services.app.updateResources", map[string]any{
 			"projectName": req.Project,
 			"serviceName": req.Service,
@@ -141,6 +155,12 @@ func (s *PaaSServer) DeployContainer(ctx context.Context, req *pb.DeployContaine
 		}
 	}
 
+	// Domain mutations are saved configuration. Redeploy once after all domain
+	// changes so Easypanel regenerates proxy routing for the running app.
+	if err := s.redeployService(ctx, "app", req.Project, req.Service); err != nil {
+		return nil, fmt.Errorf("apply domains: %w", err)
+	}
+
 	// Get deploy URL from inspect
 	var inspectResp easypanel.Response[map[string]any]
 	_ = s.ep.Call(ctx, "services.app.inspectService", map[string]string{
@@ -160,8 +180,15 @@ func (s *PaaSServer) DeployContainer(ctx context.Context, req *pb.DeployContaine
 }
 
 func (s *PaaSServer) DeployCompose(ctx context.Context, req *pb.DeployComposeRequest) (*pb.DeployComposeResponse, error) {
+	// Validate and sanitize before creating anything. Invalid YAML or forbidden
+	// host networking must not leave an orphaned panel service.
+	content, err := sanitizeCompose(req.ComposeContent)
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "invalid compose YAML: %v", err)
+	}
+
 	// 1. Create compose service
-	err := s.ep.Call(ctx, "services.compose.createService", map[string]string{
+	err = s.ep.Call(ctx, "services.compose.createService", map[string]string{
 		"projectName": req.Project,
 		"serviceName": req.Service,
 	}, nil)
@@ -185,8 +212,7 @@ func (s *PaaSServer) DeployCompose(ctx context.Context, req *pb.DeployComposeReq
 		}
 	}
 
-	// 3. Set compose content (sanitize: remove ports, keep expose)
-	content := sanitizeCompose(req.ComposeContent)
+	// 3. Set validated compose content (host ports removed, expose kept)
 	err = s.ep.Call(ctx, "services.compose.updateSourceInline", map[string]any{
 		"projectName": req.Project,
 		"serviceName": req.Service,
@@ -246,6 +272,15 @@ func (s *PaaSServer) DeployCompose(ctx context.Context, req *pb.DeployComposeReq
 			Domain:         host,
 			Port:           port,
 		})
+	}
+
+	// Easypanel writes compose domain routing into its generated override file
+	// during deploy. Domains created after the initial deploy return 502 until
+	// the compose stack is deployed again.
+	if len(domainMappings) > 0 {
+		if err := s.redeployCompose(ctx, req.Project, req.Service); err != nil {
+			return nil, fmt.Errorf("apply compose domains: %w", err)
+		}
 	}
 
 	return &pb.DeployComposeResponse{
@@ -373,6 +408,25 @@ func (s *PaaSServer) ListServices(ctx context.Context, req *pb.ListServicesReque
 	return &pb.ListServicesResponse{Services: services}, nil
 }
 
+// redeployService applies saved env, source and domain configuration. Easypanel
+// update mutations persist config but do not regenerate the running deployment.
+func (s *PaaSServer) redeployService(ctx context.Context, svcType, project, service string) error {
+	if svcType == "" {
+		svcType = "app"
+	}
+	if svcType != "app" && svcType != "compose" {
+		return nil // These service types do not expose deployService.
+	}
+	return s.ep.Call(ctx, fmt.Sprintf("services.%s.deployService", svcType), map[string]string{
+		"projectName": project,
+		"serviceName": service,
+	}, nil)
+}
+
+func (s *PaaSServer) redeployCompose(ctx context.Context, project, service string) error {
+	return s.redeployService(ctx, "compose", project, service)
+}
+
 func (s *PaaSServer) AddDomain(ctx context.Context, req *pb.AddDomainRequest) (*pb.AddDomainResponse, error) {
 	port := req.Port
 	if port == 0 {
@@ -405,6 +459,14 @@ func (s *PaaSServer) AddDomain(ctx context.Context, req *pb.AddDomainRequest) (*
 		return nil, err
 	}
 
+	svcType := req.ServiceType
+	if svcType == "" && req.ComposeService != "" {
+		svcType = "compose"
+	}
+	if err := s.redeployService(ctx, svcType, req.Project, req.Service); err != nil {
+		return nil, fmt.Errorf("apply domain: %w", err)
+	}
+
 	// Get actual ID from list
 	var domainsResp easypanel.Response[[]map[string]any]
 	_ = s.ep.Call(ctx, "domains.listDomains", map[string]string{
@@ -427,11 +489,97 @@ func (s *PaaSServer) AddDomain(ctx context.Context, req *pb.AddDomainRequest) (*
 }
 
 func (s *PaaSServer) RemoveDomain(ctx context.Context, req *pb.RemoveDomainRequest) (*pb.RemoveDomainResponse, error) {
-	err := s.ep.Call(ctx, "domains.deleteDomain", map[string]string{"id": req.DomainId}, nil)
-	if err != nil {
-		return nil, err
+	// Always resolve the authoritative destination before deletion. This keeps
+	// legacy domain_id-only clients working and prevents stale caller-supplied
+	// type/project data from redeploying the wrong service.
+	var all easypanel.Response[[]map[string]any]
+	if err := s.ep.Call(ctx, "domains.listDomains", map[string]string{}, &all); err != nil {
+		return nil, fmt.Errorf("resolve domain target: %w", err)
 	}
-	return &pb.RemoveDomainResponse{Success: true}, nil
+	project, service, svcType, found, err := resolveDomainTarget(
+		all.JSON, req.DomainId, req.Project, req.Service, req.ServiceType,
+	)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+
+	// If the domain is already absent, this may be a retry after a partial
+	// success. Skip deletion and retry only the deployment, making the RPC
+	// idempotent when caller supplies target context.
+	if found {
+		if err := s.ep.Call(ctx, "domains.deleteDomain", map[string]string{"id": req.DomainId}, nil); err != nil {
+			return nil, err
+		}
+	}
+
+	// Deletion is already persisted. Retry once for transient deploy failures;
+	// if both attempts fail, report explicit partial success so operators know
+	// to run deployService manually rather than retrying domain deletion.
+	var deployErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		deployErr = s.redeployService(ctx, svcType, project, service)
+		if deployErr == nil {
+			return &pb.RemoveDomainResponse{Success: true}, nil
+		}
+		if attempt == 0 {
+			select {
+			case <-ctx.Done():
+				return nil, status.Errorf(codes.Aborted,
+					"domain was deleted, but routing redeploy was canceled: %v; manually deploy %s/%s", ctx.Err(), project, service)
+			case <-time.After(time.Second):
+			}
+		}
+	}
+	return nil, status.Errorf(codes.Aborted,
+		"domain was deleted, but routing redeploy failed after 2 attempts: %v; manually deploy %s/%s", deployErr, project, service)
+}
+
+func resolveDomainTarget(domains []map[string]any, domainID, requestedProject, requestedService, requestedType string) (project, service, svcType string, found bool, err error) {
+	project, service, svcType = domainTarget(domains, domainID)
+	found = project != "" && service != ""
+	if found {
+		if requestedProject != "" && requestedProject != project {
+			return "", "", "", false, fmt.Errorf("domain belongs to project %q, not %q", project, requestedProject)
+		}
+		if requestedService != "" && requestedService != service {
+			return "", "", "", false, fmt.Errorf("domain belongs to service %q, not %q", service, requestedService)
+		}
+		if requestedType != "" && requestedType != svcType {
+			return "", "", "", false, fmt.Errorf("domain belongs to service type %q, not %q", svcType, requestedType)
+		}
+		return project, service, svcType, true, nil
+	}
+
+	// Domain already absent: caller context permits idempotent redeploy retry.
+	if requestedProject == "" || requestedService == "" {
+		return "", "", "", false, fmt.Errorf("domain target could not be resolved; project and service are required for an already-deleted domain")
+	}
+	if requestedType == "" {
+		requestedType = "app"
+	}
+	if requestedType != "app" && requestedType != "compose" {
+		return "", "", "", false, fmt.Errorf("unsupported domain service type %q", requestedType)
+	}
+	return requestedProject, requestedService, requestedType, false, nil
+}
+
+func domainTarget(domains []map[string]any, domainID string) (project, service, svcType string) {
+	for _, domain := range domains {
+		id, _ := domain["id"].(string)
+		if id != domainID {
+			continue
+		}
+		destination, _ := domain["serviceDestination"].(map[string]any)
+		project, _ = destination["projectName"].(string)
+		service, _ = destination["serviceName"].(string)
+		if composeService, _ := destination["composeService"].(string); composeService != "" {
+			svcType = "compose"
+		} else {
+			svcType = "app"
+		}
+		return project, service, svcType
+	}
+	return "", "", ""
 }
 
 func (s *PaaSServer) ListDomains(ctx context.Context, req *pb.ListDomainsRequest) (*pb.ListDomainsResponse, error) {
@@ -493,6 +641,9 @@ func (s *PaaSServer) UpdateEnv(ctx context.Context, req *pb.UpdateEnvRequest) (*
 	if err != nil {
 		return nil, err
 	}
+	if err := s.redeployService(ctx, svcType, req.Project, req.Service); err != nil {
+		return nil, fmt.Errorf("apply env: %w", err)
+	}
 
 	return &pb.UpdateEnvResponse{Success: true}, nil
 }
@@ -546,15 +697,42 @@ func (s *PaaSServer) StartService(ctx context.Context, req *pb.StartServiceReque
 }
 
 func (s *PaaSServer) GetLogs(ctx context.Context, req *pb.GetLogsRequest) (*pb.GetLogsResponse, error) {
-	var resp easypanel.Response[string]
-	err := s.ep.Call(ctx, "logs.getServiceLogs", map[string]string{
+	svcType := req.ServiceType
+	if svcType == "" {
+		svcType = "app"
+	}
+
+	limit := int(req.Limit)
+	if limit <= 0 {
+		limit = defaultLogLimit
+	}
+
+	input := map[string]any{
 		"projectName": req.Project,
 		"serviceName": req.Service,
-	}, &resp)
-	if err != nil {
-		return nil, err
+		"limit":       limit,
 	}
-	return &pb.GetLogsResponse{Logs: resp.JSON}, nil
+
+	// Compose stacks are served by a dedicated route; the app route only knows
+	// about single-container services.
+	route := "logs.queryServiceLogs"
+	if svcType == "compose" {
+		route = "logs.queryComposeServiceLogs"
+		if req.ComposeService != "" {
+			input["composeInternalService"] = req.ComposeService
+		}
+	}
+
+	var resp easypanel.Response[lokiLogs]
+	if err := s.ep.Call(ctx, route, input, &resp); err != nil {
+		return nil, fmt.Errorf("query logs: %w", err)
+	}
+
+	entries := flattenLogs(resp.JSON)
+	return &pb.GetLogsResponse{
+		Logs:    joinLogLines(entries),
+		Entries: entries,
+	}, nil
 }
 
 func (s *PaaSServer) ScaleService(ctx context.Context, req *pb.ScaleServiceRequest) (*pb.ScaleServiceResponse, error) {
@@ -562,14 +740,24 @@ func (s *PaaSServer) ScaleService(ctx context.Context, req *pb.ScaleServiceReque
 	if svcType == "" {
 		svcType = "app"
 	}
-	route := fmt.Sprintf("services.%s.updateDeploy", svcType)
-	err := s.ep.Call(ctx, route, map[string]any{
+	if err := requireDeployConfigSupport(svcType, "scale"); err != nil {
+		return nil, err
+	}
+	deploy, err := s.currentAppDeploy(ctx, req.Project, req.Service)
+	if err != nil {
+		return nil, fmt.Errorf("inspect deploy config: %w", err)
+	}
+	deploy["replicas"] = req.Replicas
+	err = s.ep.Call(ctx, "services.app.updateDeploy", map[string]any{
 		"projectName": req.Project,
 		"serviceName": req.Service,
-		"replicas":    req.Replicas,
+		"deploy":      deploy,
 	}, nil)
 	if err != nil {
 		return nil, err
+	}
+	if err := s.redeployService(ctx, svcType, req.Project, req.Service); err != nil {
+		return nil, fmt.Errorf("apply scale: %w", err)
 	}
 	return &pb.ScaleServiceResponse{Success: true}, nil
 }
@@ -578,6 +766,13 @@ func (s *PaaSServer) UpdateResources(ctx context.Context, req *pb.UpdateResource
 	svcType := req.ServiceType
 	if svcType == "" {
 		svcType = "app"
+	}
+	if svcType == "compose" {
+		return nil, status.Errorf(codes.Unimplemented,
+			"the panel has no services.compose.updateResources route: set resource limits per service inside the compose file instead")
+	}
+	if req.Resources == nil {
+		return nil, status.Error(codes.InvalidArgument, "resources are required")
 	}
 	route := fmt.Sprintf("services.%s.updateResources", svcType)
 	err := s.ep.Call(ctx, route, map[string]any{
@@ -593,6 +788,11 @@ func (s *PaaSServer) UpdateResources(ctx context.Context, req *pb.UpdateResource
 	if err != nil {
 		return nil, err
 	}
+	// App resource settings are saved until deploy; database/WordPress resource
+	// routes restart themselves according to the panel API.
+	if err := s.redeployService(ctx, svcType, req.Project, req.Service); err != nil {
+		return nil, fmt.Errorf("apply resources: %w", err)
+	}
 	return &pb.UpdateResourcesResponse{Success: true}, nil
 }
 
@@ -601,19 +801,22 @@ func (s *PaaSServer) UpdateDeploy(ctx context.Context, req *pb.UpdateDeployReque
 	if svcType == "" {
 		svcType = "app"
 	}
-	route := fmt.Sprintf("services.%s.updateDeploy", svcType)
-
-	deploy := map[string]any{
-		"replicas":     req.Replicas,
-		"zeroDowntime": req.ZeroDowntime,
+	if err := requireDeployConfigSupport(svcType, "update deploy config for"); err != nil {
+		return nil, err
 	}
+	deploy, err := s.currentAppDeploy(ctx, req.Project, req.Service)
+	if err != nil {
+		return nil, fmt.Errorf("inspect deploy config: %w", err)
+	}
+	deploy["replicas"] = req.Replicas
+	deploy["zeroDowntime"] = req.ZeroDowntime
 	if req.Command != "" {
 		deploy["command"] = req.Command
 	} else {
 		deploy["command"] = nil
 	}
 
-	err := s.ep.Call(ctx, route, map[string]any{
+	err = s.ep.Call(ctx, "services.app.updateDeploy", map[string]any{
 		"projectName": req.Project,
 		"serviceName": req.Service,
 		"deploy":      deploy,
@@ -621,37 +824,55 @@ func (s *PaaSServer) UpdateDeploy(ctx context.Context, req *pb.UpdateDeployReque
 	if err != nil {
 		return nil, err
 	}
+	if err := s.redeployService(ctx, svcType, req.Project, req.Service); err != nil {
+		return nil, fmt.Errorf("apply deploy config: %w", err)
+	}
 	return &pb.UpdateDeployResponse{Success: true}, nil
 }
 
-// sanitizeCompose strips "ports:" from compose content, keeps "expose:"
-func sanitizeCompose(content string) string {
-	lines := strings.Split(content, "\n")
-	var result []string
-	skipPorts := false
-	portsIndent := 0
-
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-
-		// Detect "ports:" section
-		if strings.HasPrefix(trimmed, "ports:") {
-			skipPorts = true
-			portsIndent = len(line) - len(strings.TrimLeft(line, " "))
-			continue
-		}
-
-		// If in ports section, skip items until dedent
-		if skipPorts {
-			currentIndent := len(line) - len(strings.TrimLeft(line, " "))
-			if trimmed == "" || currentIndent > portsIndent {
-				continue
-			}
-			skipPorts = false
-		}
-
-		result = append(result, line)
+// currentAppDeploy fetches the full replace-style deploy object. updateDeploy
+// is not a patch endpoint, so callers must merge changes to avoid resetting
+// command, capabilities, sysctls and other settings.
+func (s *PaaSServer) currentAppDeploy(ctx context.Context, project, service string) (map[string]any, error) {
+	var inspect easypanel.Response[map[string]any]
+	if err := s.ep.Call(ctx, "services.app.inspectService", map[string]string{
+		"projectName": project,
+		"serviceName": service,
+	}, &inspect); err != nil {
+		return nil, err
 	}
+	deploy, _ := inspect.JSON["deploy"].(map[string]any)
+	if deploy == nil {
+		deploy = map[string]any{}
+	}
+	return deploy, nil
+}
 
-	return strings.Join(result, "\n")
+// sanitizeCompose removes host-published ports structurally while preserving
+// `expose`. Parsing YAML prevents quoted keys, inline mappings and long-form
+// port syntax from bypassing a text-prefix filter.
+func sanitizeCompose(content string) (string, error) {
+	var compose map[string]any
+	if err := yaml.Unmarshal([]byte(content), &compose); err != nil {
+		return "", err
+	}
+	services, ok := compose["services"].(map[string]any)
+	if !ok {
+		return "", fmt.Errorf("top-level services mapping is required")
+	}
+	for name, raw := range services {
+		service, ok := raw.(map[string]any)
+		if !ok {
+			return "", fmt.Errorf("service %q must be a mapping", name)
+		}
+		if mode, _ := service["network_mode"].(string); mode == "host" {
+			return "", fmt.Errorf("service %q: network_mode host is not allowed", name)
+		}
+		delete(service, "ports")
+	}
+	out, err := yaml.Marshal(compose)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
 }

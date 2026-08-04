@@ -159,6 +159,8 @@ message AddDomainRequest {
   int32 port = 4;               // target port (default 80)
   string compose_service = 5;   // for compose services
   bool https = 6;
+  // app (default) or compose. Domain config is applied by redeploying this type.
+  string service_type = 7;
 }
 
 message AddDomainResponse {
@@ -168,6 +170,10 @@ message AddDomainResponse {
 
 message RemoveDomainRequest {
   string domain_id = 1;
+  // Required for automatic redeploy after compose/app domain removal.
+  string project = 2;
+  string service = 3;
+  string service_type = 4;
 }
 
 message RemoveDomainResponse {
@@ -242,10 +248,28 @@ message StartServiceResponse {
 message GetLogsRequest {
   string project = 1;
   string service = 2;
+  // app (default) or compose. Compose services are served by a different
+  // panel route.
+  string service_type = 3;
+  // Optional: restrict compose logs to one internal compose service.
+  string compose_service = 4;
+  // Optional: max log lines to return. Defaults to 200.
+  int32 limit = 5;
 }
 
 message GetLogsResponse {
   string logs = 1;
+  repeated LogEntry entries = 2;
+}
+
+message LogEntry {
+  // Nanosecond unix timestamp as reported by the panel log store.
+  string timestamp = 1;
+  string line = 2;
+  // Detected level (info, error, ...) when the panel provides one.
+  string level = 3;
+  // stdout or stderr when the panel provides one.
+  string stream = 4;
 }
 
 // --- Scale ---

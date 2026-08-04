@@ -865,8 +865,10 @@ type AddDomainRequest struct {
 	Port           int32                  `protobuf:"varint,4,opt,name=port,proto3" json:"port,omitempty"`                                          // target port (default 80)
 	ComposeService string                 `protobuf:"bytes,5,opt,name=compose_service,json=composeService,proto3" json:"compose_service,omitempty"` // for compose services
 	Https          bool                   `protobuf:"varint,6,opt,name=https,proto3" json:"https,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// app (default) or compose. Domain config is applied by redeploying this type.
+	ServiceType   string `protobuf:"bytes,7,opt,name=service_type,json=serviceType,proto3" json:"service_type,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AddDomainRequest) Reset() {
@@ -941,6 +943,13 @@ func (x *AddDomainRequest) GetHttps() bool {
 	return false
 }
 
+func (x *AddDomainRequest) GetServiceType() string {
+	if x != nil {
+		return x.ServiceType
+	}
+	return ""
+}
+
 type AddDomainResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	DomainId      string                 `protobuf:"bytes,1,opt,name=domain_id,json=domainId,proto3" json:"domain_id,omitempty"`
@@ -994,8 +1003,12 @@ func (x *AddDomainResponse) GetHost() string {
 }
 
 type RemoveDomainRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	DomainId      string                 `protobuf:"bytes,1,opt,name=domain_id,json=domainId,proto3" json:"domain_id,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	DomainId string                 `protobuf:"bytes,1,opt,name=domain_id,json=domainId,proto3" json:"domain_id,omitempty"`
+	// Required for automatic redeploy after compose/app domain removal.
+	Project       string `protobuf:"bytes,2,opt,name=project,proto3" json:"project,omitempty"`
+	Service       string `protobuf:"bytes,3,opt,name=service,proto3" json:"service,omitempty"`
+	ServiceType   string `protobuf:"bytes,4,opt,name=service_type,json=serviceType,proto3" json:"service_type,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1033,6 +1046,27 @@ func (*RemoveDomainRequest) Descriptor() ([]byte, []int) {
 func (x *RemoveDomainRequest) GetDomainId() string {
 	if x != nil {
 		return x.DomainId
+	}
+	return ""
+}
+
+func (x *RemoveDomainRequest) GetProject() string {
+	if x != nil {
+		return x.Project
+	}
+	return ""
+}
+
+func (x *RemoveDomainRequest) GetService() string {
+	if x != nil {
+		return x.Service
+	}
+	return ""
+}
+
+func (x *RemoveDomainRequest) GetServiceType() string {
+	if x != nil {
+		return x.ServiceType
 	}
 	return ""
 }
@@ -1686,9 +1720,16 @@ func (x *StartServiceResponse) GetSuccess() bool {
 }
 
 type GetLogsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Project       string                 `protobuf:"bytes,1,opt,name=project,proto3" json:"project,omitempty"`
-	Service       string                 `protobuf:"bytes,2,opt,name=service,proto3" json:"service,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Project string                 `protobuf:"bytes,1,opt,name=project,proto3" json:"project,omitempty"`
+	Service string                 `protobuf:"bytes,2,opt,name=service,proto3" json:"service,omitempty"`
+	// app (default) or compose. Compose services are served by a different
+	// panel route.
+	ServiceType string `protobuf:"bytes,3,opt,name=service_type,json=serviceType,proto3" json:"service_type,omitempty"`
+	// Optional: restrict compose logs to one internal compose service.
+	ComposeService string `protobuf:"bytes,4,opt,name=compose_service,json=composeService,proto3" json:"compose_service,omitempty"`
+	// Optional: max log lines to return. Defaults to 200.
+	Limit         int32 `protobuf:"varint,5,opt,name=limit,proto3" json:"limit,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1737,9 +1778,31 @@ func (x *GetLogsRequest) GetService() string {
 	return ""
 }
 
+func (x *GetLogsRequest) GetServiceType() string {
+	if x != nil {
+		return x.ServiceType
+	}
+	return ""
+}
+
+func (x *GetLogsRequest) GetComposeService() string {
+	if x != nil {
+		return x.ComposeService
+	}
+	return ""
+}
+
+func (x *GetLogsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
 type GetLogsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Logs          string                 `protobuf:"bytes,1,opt,name=logs,proto3" json:"logs,omitempty"`
+	Entries       []*LogEntry            `protobuf:"bytes,2,rep,name=entries,proto3" json:"entries,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1781,6 +1844,84 @@ func (x *GetLogsResponse) GetLogs() string {
 	return ""
 }
 
+func (x *GetLogsResponse) GetEntries() []*LogEntry {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+type LogEntry struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Nanosecond unix timestamp as reported by the panel log store.
+	Timestamp string `protobuf:"bytes,1,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	Line      string `protobuf:"bytes,2,opt,name=line,proto3" json:"line,omitempty"`
+	// Detected level (info, error, ...) when the panel provides one.
+	Level string `protobuf:"bytes,3,opt,name=level,proto3" json:"level,omitempty"`
+	// stdout or stderr when the panel provides one.
+	Stream        string `protobuf:"bytes,4,opt,name=stream,proto3" json:"stream,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LogEntry) Reset() {
+	*x = LogEntry{}
+	mi := &file_proto_paas_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LogEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LogEntry) ProtoMessage() {}
+
+func (x *LogEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_paas_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LogEntry.ProtoReflect.Descriptor instead.
+func (*LogEntry) Descriptor() ([]byte, []int) {
+	return file_proto_paas_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *LogEntry) GetTimestamp() string {
+	if x != nil {
+		return x.Timestamp
+	}
+	return ""
+}
+
+func (x *LogEntry) GetLine() string {
+	if x != nil {
+		return x.Line
+	}
+	return ""
+}
+
+func (x *LogEntry) GetLevel() string {
+	if x != nil {
+		return x.Level
+	}
+	return ""
+}
+
+func (x *LogEntry) GetStream() string {
+	if x != nil {
+		return x.Stream
+	}
+	return ""
+}
+
 type ScaleServiceRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Project       string                 `protobuf:"bytes,1,opt,name=project,proto3" json:"project,omitempty"`
@@ -1793,7 +1934,7 @@ type ScaleServiceRequest struct {
 
 func (x *ScaleServiceRequest) Reset() {
 	*x = ScaleServiceRequest{}
-	mi := &file_proto_paas_proto_msgTypes[30]
+	mi := &file_proto_paas_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1805,7 +1946,7 @@ func (x *ScaleServiceRequest) String() string {
 func (*ScaleServiceRequest) ProtoMessage() {}
 
 func (x *ScaleServiceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_paas_proto_msgTypes[30]
+	mi := &file_proto_paas_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1818,7 +1959,7 @@ func (x *ScaleServiceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScaleServiceRequest.ProtoReflect.Descriptor instead.
 func (*ScaleServiceRequest) Descriptor() ([]byte, []int) {
-	return file_proto_paas_proto_rawDescGZIP(), []int{30}
+	return file_proto_paas_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *ScaleServiceRequest) GetProject() string {
@@ -1858,7 +1999,7 @@ type ScaleServiceResponse struct {
 
 func (x *ScaleServiceResponse) Reset() {
 	*x = ScaleServiceResponse{}
-	mi := &file_proto_paas_proto_msgTypes[31]
+	mi := &file_proto_paas_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1870,7 +2011,7 @@ func (x *ScaleServiceResponse) String() string {
 func (*ScaleServiceResponse) ProtoMessage() {}
 
 func (x *ScaleServiceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_paas_proto_msgTypes[31]
+	mi := &file_proto_paas_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1883,7 +2024,7 @@ func (x *ScaleServiceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScaleServiceResponse.ProtoReflect.Descriptor instead.
 func (*ScaleServiceResponse) Descriptor() ([]byte, []int) {
-	return file_proto_paas_proto_rawDescGZIP(), []int{31}
+	return file_proto_paas_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ScaleServiceResponse) GetSuccess() bool {
@@ -1905,7 +2046,7 @@ type ResourceLimits struct {
 
 func (x *ResourceLimits) Reset() {
 	*x = ResourceLimits{}
-	mi := &file_proto_paas_proto_msgTypes[32]
+	mi := &file_proto_paas_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1917,7 +2058,7 @@ func (x *ResourceLimits) String() string {
 func (*ResourceLimits) ProtoMessage() {}
 
 func (x *ResourceLimits) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_paas_proto_msgTypes[32]
+	mi := &file_proto_paas_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1930,7 +2071,7 @@ func (x *ResourceLimits) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResourceLimits.ProtoReflect.Descriptor instead.
 func (*ResourceLimits) Descriptor() ([]byte, []int) {
-	return file_proto_paas_proto_rawDescGZIP(), []int{32}
+	return file_proto_paas_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ResourceLimits) GetCpuLimit() float64 {
@@ -1973,7 +2114,7 @@ type UpdateResourcesRequest struct {
 
 func (x *UpdateResourcesRequest) Reset() {
 	*x = UpdateResourcesRequest{}
-	mi := &file_proto_paas_proto_msgTypes[33]
+	mi := &file_proto_paas_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1985,7 +2126,7 @@ func (x *UpdateResourcesRequest) String() string {
 func (*UpdateResourcesRequest) ProtoMessage() {}
 
 func (x *UpdateResourcesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_paas_proto_msgTypes[33]
+	mi := &file_proto_paas_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1998,7 +2139,7 @@ func (x *UpdateResourcesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateResourcesRequest.ProtoReflect.Descriptor instead.
 func (*UpdateResourcesRequest) Descriptor() ([]byte, []int) {
-	return file_proto_paas_proto_rawDescGZIP(), []int{33}
+	return file_proto_paas_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *UpdateResourcesRequest) GetProject() string {
@@ -2038,7 +2179,7 @@ type UpdateResourcesResponse struct {
 
 func (x *UpdateResourcesResponse) Reset() {
 	*x = UpdateResourcesResponse{}
-	mi := &file_proto_paas_proto_msgTypes[34]
+	mi := &file_proto_paas_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2050,7 +2191,7 @@ func (x *UpdateResourcesResponse) String() string {
 func (*UpdateResourcesResponse) ProtoMessage() {}
 
 func (x *UpdateResourcesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_paas_proto_msgTypes[34]
+	mi := &file_proto_paas_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2063,7 +2204,7 @@ func (x *UpdateResourcesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateResourcesResponse.ProtoReflect.Descriptor instead.
 func (*UpdateResourcesResponse) Descriptor() ([]byte, []int) {
-	return file_proto_paas_proto_rawDescGZIP(), []int{34}
+	return file_proto_paas_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *UpdateResourcesResponse) GetSuccess() bool {
@@ -2087,7 +2228,7 @@ type UpdateDeployRequest struct {
 
 func (x *UpdateDeployRequest) Reset() {
 	*x = UpdateDeployRequest{}
-	mi := &file_proto_paas_proto_msgTypes[35]
+	mi := &file_proto_paas_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2099,7 +2240,7 @@ func (x *UpdateDeployRequest) String() string {
 func (*UpdateDeployRequest) ProtoMessage() {}
 
 func (x *UpdateDeployRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_paas_proto_msgTypes[35]
+	mi := &file_proto_paas_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2112,7 +2253,7 @@ func (x *UpdateDeployRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateDeployRequest.ProtoReflect.Descriptor instead.
 func (*UpdateDeployRequest) Descriptor() ([]byte, []int) {
-	return file_proto_paas_proto_rawDescGZIP(), []int{35}
+	return file_proto_paas_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *UpdateDeployRequest) GetProject() string {
@@ -2166,7 +2307,7 @@ type UpdateDeployResponse struct {
 
 func (x *UpdateDeployResponse) Reset() {
 	*x = UpdateDeployResponse{}
-	mi := &file_proto_paas_proto_msgTypes[36]
+	mi := &file_proto_paas_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2178,7 +2319,7 @@ func (x *UpdateDeployResponse) String() string {
 func (*UpdateDeployResponse) ProtoMessage() {}
 
 func (x *UpdateDeployResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_paas_proto_msgTypes[36]
+	mi := &file_proto_paas_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2191,7 +2332,7 @@ func (x *UpdateDeployResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateDeployResponse.ProtoReflect.Descriptor instead.
 func (*UpdateDeployResponse) Descriptor() ([]byte, []int) {
-	return file_proto_paas_proto_rawDescGZIP(), []int{36}
+	return file_proto_paas_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *UpdateDeployResponse) GetSuccess() bool {
@@ -2274,19 +2415,23 @@ const file_proto_paas_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
 	"\x04type\x18\x02 \x01(\tR\x04type\x12\x18\n" +
 	"\aenabled\x18\x03 \x01(\bR\aenabled\x12\x14\n" +
-	"\x05image\x18\x04 \x01(\tR\x05image\"\xad\x01\n" +
+	"\x05image\x18\x04 \x01(\tR\x05image\"\xd0\x01\n" +
 	"\x10AddDomainRequest\x12\x18\n" +
 	"\aproject\x18\x01 \x01(\tR\aproject\x12\x18\n" +
 	"\aservice\x18\x02 \x01(\tR\aservice\x12\x12\n" +
 	"\x04host\x18\x03 \x01(\tR\x04host\x12\x12\n" +
 	"\x04port\x18\x04 \x01(\x05R\x04port\x12'\n" +
 	"\x0fcompose_service\x18\x05 \x01(\tR\x0ecomposeService\x12\x14\n" +
-	"\x05https\x18\x06 \x01(\bR\x05https\"D\n" +
+	"\x05https\x18\x06 \x01(\bR\x05https\x12!\n" +
+	"\fservice_type\x18\a \x01(\tR\vserviceType\"D\n" +
 	"\x11AddDomainResponse\x12\x1b\n" +
 	"\tdomain_id\x18\x01 \x01(\tR\bdomainId\x12\x12\n" +
-	"\x04host\x18\x02 \x01(\tR\x04host\"2\n" +
+	"\x04host\x18\x02 \x01(\tR\x04host\"\x89\x01\n" +
 	"\x13RemoveDomainRequest\x12\x1b\n" +
-	"\tdomain_id\x18\x01 \x01(\tR\bdomainId\"0\n" +
+	"\tdomain_id\x18\x01 \x01(\tR\bdomainId\x12\x18\n" +
+	"\aproject\x18\x02 \x01(\tR\aproject\x12\x18\n" +
+	"\aservice\x18\x03 \x01(\tR\aservice\x12!\n" +
+	"\fservice_type\x18\x04 \x01(\tR\vserviceType\"0\n" +
 	"\x14RemoveDomainResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\"H\n" +
 	"\x12ListDomainsRequest\x12\x18\n" +
@@ -2329,12 +2474,21 @@ const file_proto_paas_proto_rawDesc = "" +
 	"\aservice\x18\x02 \x01(\tR\aservice\x12!\n" +
 	"\fservice_type\x18\x03 \x01(\tR\vserviceType\"0\n" +
 	"\x14StartServiceResponse\x12\x18\n" +
-	"\asuccess\x18\x01 \x01(\bR\asuccess\"D\n" +
+	"\asuccess\x18\x01 \x01(\bR\asuccess\"\xa6\x01\n" +
 	"\x0eGetLogsRequest\x12\x18\n" +
 	"\aproject\x18\x01 \x01(\tR\aproject\x12\x18\n" +
-	"\aservice\x18\x02 \x01(\tR\aservice\"%\n" +
+	"\aservice\x18\x02 \x01(\tR\aservice\x12!\n" +
+	"\fservice_type\x18\x03 \x01(\tR\vserviceType\x12'\n" +
+	"\x0fcompose_service\x18\x04 \x01(\tR\x0ecomposeService\x12\x14\n" +
+	"\x05limit\x18\x05 \x01(\x05R\x05limit\"O\n" +
 	"\x0fGetLogsResponse\x12\x12\n" +
-	"\x04logs\x18\x01 \x01(\tR\x04logs\"\x88\x01\n" +
+	"\x04logs\x18\x01 \x01(\tR\x04logs\x12(\n" +
+	"\aentries\x18\x02 \x03(\v2\x0e.paas.LogEntryR\aentries\"j\n" +
+	"\bLogEntry\x12\x1c\n" +
+	"\ttimestamp\x18\x01 \x01(\tR\ttimestamp\x12\x12\n" +
+	"\x04line\x18\x02 \x01(\tR\x04line\x12\x14\n" +
+	"\x05level\x18\x03 \x01(\tR\x05level\x12\x16\n" +
+	"\x06stream\x18\x04 \x01(\tR\x06stream\"\x88\x01\n" +
 	"\x13ScaleServiceRequest\x12\x18\n" +
 	"\aproject\x18\x01 \x01(\tR\aproject\x12\x18\n" +
 	"\aservice\x18\x02 \x01(\tR\aservice\x12!\n" +
@@ -2393,7 +2547,7 @@ func file_proto_paas_proto_rawDescGZIP() []byte {
 	return file_proto_paas_proto_rawDescData
 }
 
-var file_proto_paas_proto_msgTypes = make([]protoimpl.MessageInfo, 40)
+var file_proto_paas_proto_msgTypes = make([]protoimpl.MessageInfo, 41)
 var file_proto_paas_proto_goTypes = []any{
 	(*DeployContainerRequest)(nil),   // 0: paas.DeployContainerRequest
 	(*DeployContainerResponse)(nil),  // 1: paas.DeployContainerResponse
@@ -2425,64 +2579,66 @@ var file_proto_paas_proto_goTypes = []any{
 	(*StartServiceResponse)(nil),     // 27: paas.StartServiceResponse
 	(*GetLogsRequest)(nil),           // 28: paas.GetLogsRequest
 	(*GetLogsResponse)(nil),          // 29: paas.GetLogsResponse
-	(*ScaleServiceRequest)(nil),      // 30: paas.ScaleServiceRequest
-	(*ScaleServiceResponse)(nil),     // 31: paas.ScaleServiceResponse
-	(*ResourceLimits)(nil),           // 32: paas.ResourceLimits
-	(*UpdateResourcesRequest)(nil),   // 33: paas.UpdateResourcesRequest
-	(*UpdateResourcesResponse)(nil),  // 34: paas.UpdateResourcesResponse
-	(*UpdateDeployRequest)(nil),      // 35: paas.UpdateDeployRequest
-	(*UpdateDeployResponse)(nil),     // 36: paas.UpdateDeployResponse
-	nil,                              // 37: paas.DeployContainerRequest.EnvEntry
-	nil,                              // 38: paas.DeployComposeRequest.EnvEntry
-	nil,                              // 39: paas.UpdateEnvRequest.EnvEntry
+	(*LogEntry)(nil),                 // 30: paas.LogEntry
+	(*ScaleServiceRequest)(nil),      // 31: paas.ScaleServiceRequest
+	(*ScaleServiceResponse)(nil),     // 32: paas.ScaleServiceResponse
+	(*ResourceLimits)(nil),           // 33: paas.ResourceLimits
+	(*UpdateResourcesRequest)(nil),   // 34: paas.UpdateResourcesRequest
+	(*UpdateResourcesResponse)(nil),  // 35: paas.UpdateResourcesResponse
+	(*UpdateDeployRequest)(nil),      // 36: paas.UpdateDeployRequest
+	(*UpdateDeployResponse)(nil),     // 37: paas.UpdateDeployResponse
+	nil,                              // 38: paas.DeployContainerRequest.EnvEntry
+	nil,                              // 39: paas.DeployComposeRequest.EnvEntry
+	nil,                              // 40: paas.UpdateEnvRequest.EnvEntry
 }
 var file_proto_paas_proto_depIdxs = []int32{
-	37, // 0: paas.DeployContainerRequest.env:type_name -> paas.DeployContainerRequest.EnvEntry
-	32, // 1: paas.DeployContainerRequest.resources:type_name -> paas.ResourceLimits
-	38, // 2: paas.DeployComposeRequest.env:type_name -> paas.DeployComposeRequest.EnvEntry
+	38, // 0: paas.DeployContainerRequest.env:type_name -> paas.DeployContainerRequest.EnvEntry
+	33, // 1: paas.DeployContainerRequest.resources:type_name -> paas.ResourceLimits
+	39, // 2: paas.DeployComposeRequest.env:type_name -> paas.DeployComposeRequest.EnvEntry
 	3,  // 3: paas.DeployComposeRequest.domains:type_name -> paas.ComposeDomain
 	5,  // 4: paas.DeployComposeResponse.domains:type_name -> paas.DomainMapping
 	12, // 5: paas.ListServicesResponse.services:type_name -> paas.ServiceInfo
 	19, // 6: paas.ListDomainsResponse.domains:type_name -> paas.DomainInfo
-	39, // 7: paas.UpdateEnvRequest.env:type_name -> paas.UpdateEnvRequest.EnvEntry
-	32, // 8: paas.UpdateResourcesRequest.resources:type_name -> paas.ResourceLimits
-	0,  // 9: paas.PaaS.DeployContainer:input_type -> paas.DeployContainerRequest
-	2,  // 10: paas.PaaS.DeployCompose:input_type -> paas.DeployComposeRequest
-	6,  // 11: paas.PaaS.DestroyService:input_type -> paas.DestroyServiceRequest
-	8,  // 12: paas.PaaS.GetServiceStatus:input_type -> paas.GetServiceStatusRequest
-	10, // 13: paas.PaaS.ListServices:input_type -> paas.ListServicesRequest
-	13, // 14: paas.PaaS.AddDomain:input_type -> paas.AddDomainRequest
-	15, // 15: paas.PaaS.RemoveDomain:input_type -> paas.RemoveDomainRequest
-	17, // 16: paas.PaaS.ListDomains:input_type -> paas.ListDomainsRequest
-	20, // 17: paas.PaaS.UpdateEnv:input_type -> paas.UpdateEnvRequest
-	22, // 18: paas.PaaS.RestartService:input_type -> paas.RestartServiceRequest
-	24, // 19: paas.PaaS.StopService:input_type -> paas.StopServiceRequest
-	26, // 20: paas.PaaS.StartService:input_type -> paas.StartServiceRequest
-	28, // 21: paas.PaaS.GetLogs:input_type -> paas.GetLogsRequest
-	30, // 22: paas.PaaS.ScaleService:input_type -> paas.ScaleServiceRequest
-	33, // 23: paas.PaaS.UpdateResources:input_type -> paas.UpdateResourcesRequest
-	35, // 24: paas.PaaS.UpdateDeploy:input_type -> paas.UpdateDeployRequest
-	1,  // 25: paas.PaaS.DeployContainer:output_type -> paas.DeployContainerResponse
-	4,  // 26: paas.PaaS.DeployCompose:output_type -> paas.DeployComposeResponse
-	7,  // 27: paas.PaaS.DestroyService:output_type -> paas.DestroyServiceResponse
-	9,  // 28: paas.PaaS.GetServiceStatus:output_type -> paas.GetServiceStatusResponse
-	11, // 29: paas.PaaS.ListServices:output_type -> paas.ListServicesResponse
-	14, // 30: paas.PaaS.AddDomain:output_type -> paas.AddDomainResponse
-	16, // 31: paas.PaaS.RemoveDomain:output_type -> paas.RemoveDomainResponse
-	18, // 32: paas.PaaS.ListDomains:output_type -> paas.ListDomainsResponse
-	21, // 33: paas.PaaS.UpdateEnv:output_type -> paas.UpdateEnvResponse
-	23, // 34: paas.PaaS.RestartService:output_type -> paas.RestartServiceResponse
-	25, // 35: paas.PaaS.StopService:output_type -> paas.StopServiceResponse
-	27, // 36: paas.PaaS.StartService:output_type -> paas.StartServiceResponse
-	29, // 37: paas.PaaS.GetLogs:output_type -> paas.GetLogsResponse
-	31, // 38: paas.PaaS.ScaleService:output_type -> paas.ScaleServiceResponse
-	34, // 39: paas.PaaS.UpdateResources:output_type -> paas.UpdateResourcesResponse
-	36, // 40: paas.PaaS.UpdateDeploy:output_type -> paas.UpdateDeployResponse
-	25, // [25:41] is the sub-list for method output_type
-	9,  // [9:25] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	40, // 7: paas.UpdateEnvRequest.env:type_name -> paas.UpdateEnvRequest.EnvEntry
+	30, // 8: paas.GetLogsResponse.entries:type_name -> paas.LogEntry
+	33, // 9: paas.UpdateResourcesRequest.resources:type_name -> paas.ResourceLimits
+	0,  // 10: paas.PaaS.DeployContainer:input_type -> paas.DeployContainerRequest
+	2,  // 11: paas.PaaS.DeployCompose:input_type -> paas.DeployComposeRequest
+	6,  // 12: paas.PaaS.DestroyService:input_type -> paas.DestroyServiceRequest
+	8,  // 13: paas.PaaS.GetServiceStatus:input_type -> paas.GetServiceStatusRequest
+	10, // 14: paas.PaaS.ListServices:input_type -> paas.ListServicesRequest
+	13, // 15: paas.PaaS.AddDomain:input_type -> paas.AddDomainRequest
+	15, // 16: paas.PaaS.RemoveDomain:input_type -> paas.RemoveDomainRequest
+	17, // 17: paas.PaaS.ListDomains:input_type -> paas.ListDomainsRequest
+	20, // 18: paas.PaaS.UpdateEnv:input_type -> paas.UpdateEnvRequest
+	22, // 19: paas.PaaS.RestartService:input_type -> paas.RestartServiceRequest
+	24, // 20: paas.PaaS.StopService:input_type -> paas.StopServiceRequest
+	26, // 21: paas.PaaS.StartService:input_type -> paas.StartServiceRequest
+	28, // 22: paas.PaaS.GetLogs:input_type -> paas.GetLogsRequest
+	31, // 23: paas.PaaS.ScaleService:input_type -> paas.ScaleServiceRequest
+	34, // 24: paas.PaaS.UpdateResources:input_type -> paas.UpdateResourcesRequest
+	36, // 25: paas.PaaS.UpdateDeploy:input_type -> paas.UpdateDeployRequest
+	1,  // 26: paas.PaaS.DeployContainer:output_type -> paas.DeployContainerResponse
+	4,  // 27: paas.PaaS.DeployCompose:output_type -> paas.DeployComposeResponse
+	7,  // 28: paas.PaaS.DestroyService:output_type -> paas.DestroyServiceResponse
+	9,  // 29: paas.PaaS.GetServiceStatus:output_type -> paas.GetServiceStatusResponse
+	11, // 30: paas.PaaS.ListServices:output_type -> paas.ListServicesResponse
+	14, // 31: paas.PaaS.AddDomain:output_type -> paas.AddDomainResponse
+	16, // 32: paas.PaaS.RemoveDomain:output_type -> paas.RemoveDomainResponse
+	18, // 33: paas.PaaS.ListDomains:output_type -> paas.ListDomainsResponse
+	21, // 34: paas.PaaS.UpdateEnv:output_type -> paas.UpdateEnvResponse
+	23, // 35: paas.PaaS.RestartService:output_type -> paas.RestartServiceResponse
+	25, // 36: paas.PaaS.StopService:output_type -> paas.StopServiceResponse
+	27, // 37: paas.PaaS.StartService:output_type -> paas.StartServiceResponse
+	29, // 38: paas.PaaS.GetLogs:output_type -> paas.GetLogsResponse
+	32, // 39: paas.PaaS.ScaleService:output_type -> paas.ScaleServiceResponse
+	35, // 40: paas.PaaS.UpdateResources:output_type -> paas.UpdateResourcesResponse
+	37, // 41: paas.PaaS.UpdateDeploy:output_type -> paas.UpdateDeployResponse
+	26, // [26:42] is the sub-list for method output_type
+	10, // [10:26] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_proto_paas_proto_init() }
@@ -2496,7 +2652,7 @@ func file_proto_paas_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_paas_proto_rawDesc), len(file_proto_paas_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   40,
+			NumMessages:   41,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
