@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -17,15 +20,33 @@ type Client struct {
 	httpClient *http.Client
 }
 
-// NewClient creates Easypanel tRPC client
+// defaultTimeout covers the panel's synchronous deploy calls. deployService
+// blocks until the stack is pulled and started, which is seconds for a small
+// image but minutes for a multi-service compose stack.
+const defaultTimeout = 5 * time.Minute
+
+// NewClient creates Easypanel tRPC client. Timeout can be overridden with
+// EASYPANEL_HTTP_TIMEOUT (any Go duration, e.g. "90s", "10m").
 func NewClient(endpoint, token string) *Client {
 	return &Client{
 		baseURL: endpoint,
 		token:   token,
 		httpClient: &http.Client{
-			Timeout: 60 * time.Second,
+			Timeout: timeoutFromEnv(),
 		},
 	}
+}
+
+func timeoutFromEnv() time.Duration {
+	raw := os.Getenv("EASYPANEL_HTTP_TIMEOUT")
+	if raw == "" {
+		return defaultTimeout
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return defaultTimeout
+	}
+	return d
 }
 
 // Response is the flat tRPC response envelope
@@ -39,10 +60,53 @@ type APIError struct {
 	Code    string `json:"code"`
 	Status  int    `json:"status"`
 	Message string `json:"message"`
+	// FieldErrors holds the panel's zod validation errors keyed by input field.
+	FieldErrors map[string]string `json:"-"`
 }
 
 func (e *APIError) Error() string {
+	if len(e.FieldErrors) > 0 {
+		fields := make([]string, 0, len(e.FieldErrors))
+		for k, v := range e.FieldErrors {
+			fields = append(fields, k+": "+v)
+		}
+		sort.Strings(fields)
+		return fmt.Sprintf("[%s] %s (%s)", e.Code, e.Message, strings.Join(fields, ", "))
+	}
 	return fmt.Sprintf("[%s] %s", e.Code, e.Message)
+}
+
+// trpcErrorEnvelope is how the panel reports errors: nested under "json", with
+// zod field errors under data.zodErrors.
+type trpcErrorEnvelope struct {
+	JSON *struct {
+		Code    string `json:"code"`
+		Status  int    `json:"status"`
+		Message string `json:"message"`
+		Data    struct {
+			ZodErrors map[string]string `json:"zodErrors"`
+		} `json:"data"`
+	} `json:"json"`
+}
+
+// parseAPIError extracts a panel error from a response body, returning nil when
+// the body does not describe an error.
+func parseAPIError(body []byte) *APIError {
+	var env trpcErrorEnvelope
+	if err := json.Unmarshal(body, &env); err == nil && env.JSON != nil && (env.JSON.Code != "" || env.JSON.Message != "") {
+		return &APIError{
+			Code:        env.JSON.Code,
+			Status:      env.JSON.Status,
+			Message:     env.JSON.Message,
+			FieldErrors: env.JSON.Data.ZodErrors,
+		}
+	}
+	// Some panel responses (and proxies) return a flat error object.
+	var flat APIError
+	if err := json.Unmarshal(body, &flat); err == nil && flat.Message != "" {
+		return &flat
+	}
+	return nil
 }
 
 // Call executes a tRPC POST request
@@ -72,19 +136,15 @@ func (c *Client) Call(ctx context.Context, route string, input any, result any) 
 	}
 
 	if resp.StatusCode >= 400 {
-		var apiErr APIError
-		if json.Unmarshal(respBody, &apiErr) == nil && apiErr.Message != "" {
-			return &apiErr
+		if apiErr := parseAPIError(respBody); apiErr != nil {
+			return apiErr
 		}
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))
 	}
 
-	// Check inline error
-	var maybeErr struct {
-		JSON *APIError `json:"json"`
-	}
-	if json.Unmarshal(respBody, &maybeErr) == nil && maybeErr.JSON != nil && maybeErr.JSON.Code != "" {
-		return maybeErr.JSON
+	// A 200 response can still carry an inline error envelope.
+	if apiErr := parseAPIError(respBody); apiErr != nil && apiErr.Code != "" {
+		return apiErr
 	}
 
 	if result != nil {

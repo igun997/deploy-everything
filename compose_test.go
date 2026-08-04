@@ -24,12 +24,52 @@ type composeTestClient struct {
 	http    *http.Client
 }
 
+// panelDomain returns the panel wildcard domain from the environment so tests
+// follow .env instead of a hardcoded panel.
+func panelDomain() string {
+	if v := os.Getenv("DEFAULT_DOMAIN"); v != "" {
+		return v
+	}
+	return "cv911b.easypanel.host"
+}
+
 func newComposeTestClient() *composeTestClient {
 	return &composeTestClient{
 		baseURL: os.Getenv("EASYPANEL_ENDPOINT"),
 		token:   os.Getenv("EASYPANEL_API_KEY"),
-		http:    &http.Client{Timeout: 60 * time.Second},
+		http:    &http.Client{Timeout: 5 * time.Minute}, // compose deploys block on image pulls
 	}
+}
+
+// waitForRouting polls a host until a real backend answers, i.e. a 2xx or 3xx.
+// Traefik answers 404 while no router matches the host yet and 502/503 while the
+// container is starting, so both are treated as "not ready" and retried.
+func waitForRouting(t *testing.T, url string, timeout time.Duration) int {
+	t.Helper()
+	client := &http.Client{Timeout: 15 * time.Second}
+	deadline := time.Now().Add(timeout)
+	last := 0
+	var lastErr error
+	for time.Now().Before(deadline) {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatalf("build request for %s: %v", url, err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+		} else {
+			last = resp.StatusCode
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode < 400 {
+				return resp.StatusCode
+			}
+		}
+		time.Sleep(5 * time.Second)
+	}
+	t.Fatalf("%s never routed within %s (last status %d, last error %v)", url, timeout, last, lastErr)
+	return last
 }
 
 func (c *composeTestClient) call(t *testing.T, route string, input any) map[string]any {
@@ -89,13 +129,17 @@ func TestComposeFullStack(t *testing.T) {
 		c.callErr("services.compose.destroyService", map[string]string{"projectName": project, "serviceName": service})
 	}()
 
-	// docker-compose with wordpress + mysql + adminer
+	// docker-compose with wordpress + mysql + adminer.
+	// Host port publishing is deliberately avoided: Traefik owns host ports 80
+	// and 443, so `ports:` makes `docker compose up` fail. Traefik reaches
+	// containers over the project network, so `expose:` is what production
+	// deploys use too (the gRPC server strips `ports:` for the same reason).
 	composeContent := `services:
   wordpress:
     image: wordpress:6-apache
     restart: unless-stopped
-    ports:
-      - "80:80"
+    expose:
+      - 80
     environment:
       WORDPRESS_DB_HOST: db:3306
       WORDPRESS_DB_USER: wp
@@ -118,8 +162,8 @@ func TestComposeFullStack(t *testing.T) {
   adminer:
     image: adminer:latest
     restart: unless-stopped
-    ports:
-      - "8080:8080"
+    expose:
+      - 8080
 
 volumes:
   db_data:
@@ -136,10 +180,10 @@ volumes:
 	// 2. Set inline compose content
 	t.Log("Step 2: Set docker-compose.yml (WordPress + MySQL + Adminer)")
 	c.call(t, "services.compose.updateSourceInline", map[string]any{
-		"projectName":    project,
-		"serviceName":    service,
-		"composeFile":    "docker-compose.yml",
-		"composeContent": composeContent,
+		"projectName": project,
+		"serviceName": service,
+		"composeFile": "docker-compose.yml",
+		"content":     composeContent,
 	})
 	t.Log("  ✓ Compose content set")
 
@@ -152,7 +196,7 @@ volumes:
 	t.Log("  ✓ Deploy triggered")
 
 	// 4. Create domain for wordpress (port 80)
-	wpHost := fmt.Sprintf("%s-%s.cv911b.easypanel.host", project, service)
+	wpHost := fmt.Sprintf("%s-%s.%s", project, service, panelDomain())
 	t.Logf("Step 4: Create domain for WordPress (%s)", wpHost)
 	c.call(t, "domains.createDomain", map[string]any{
 		"id":                  "wp-default",
@@ -174,19 +218,20 @@ volumes:
 	})
 	t.Log("  ✓ Domain created")
 
-	// 5. Wait for stack to come up (wordpress + mysql needs time)
-	t.Log("Step 5: Waiting 30s for full stack startup...")
-	time.Sleep(30 * time.Second)
+	// Domain config is written into Easypanel's generated compose override on
+	// deploy. Without this second deploy Traefik returns 502 indefinitely.
+	t.Log("Step 4b: Redeploy compose stack to apply domain routing")
+	c.call(t, "services.compose.deployService", map[string]string{
+		"projectName": project,
+		"serviceName": service,
+	})
+	t.Log("  ✓ Domain routing applied")
 
-	// 6. Verify WordPress responds
-	t.Log("Step 6: Verify WordPress accessible")
-	resp, err := http.Get("https://" + wpHost + "/")
-	if err != nil {
-		t.Logf("  ⚠ GET failed: %v (may need more time)", err)
-	} else {
-		resp.Body.Close()
-		t.Logf("  ✓ WordPress -> HTTP %d", resp.StatusCode)
-	}
+	// 5+6. Wait for Traefik to route the domain to the WordPress container.
+	// MySQL init plus WordPress first boot takes well over 30s.
+	t.Log("Step 5/6: Wait for WordPress to answer through Traefik (up to 4m)")
+	status := waitForRouting(t, "https://"+wpHost+"/", 4*time.Minute)
+	t.Logf("  ✓ WordPress -> HTTP %d", status)
 
 	// 7. Inspect compose service
 	t.Log("Step 7: Inspect compose service")
@@ -304,7 +349,7 @@ func TestMultiServiceProject(t *testing.T) {
 	t.Log("  ✓ App deployed")
 
 	// 7. Create domain for app
-	appHost := fmt.Sprintf("%s-%s.cv911b.easypanel.host", project, appService)
+	appHost := fmt.Sprintf("%s-%s.%s", project, appService, panelDomain())
 	t.Logf("Step 7: Create domain (%s)", appHost)
 	c.call(t, "domains.createDomain", map[string]any{
 		"id":                  "app-default",
@@ -325,15 +370,18 @@ func TestMultiServiceProject(t *testing.T) {
 	})
 	t.Log("  ✓ Domain created")
 
+	// Domain mutations are saved config; redeploy applies Traefik routing.
+	c.call(t, "services.app.deployService", map[string]string{
+		"projectName": project,
+		"serviceName": appService,
+	})
+	t.Log("  ✓ Domain routing applied")
+
 	// 8. Verify
-	t.Log("Step 8: Verify (waiting 12s)")
-	time.Sleep(12 * time.Second)
-	resp, err := http.Get("https://" + appHost + "/")
-	if err != nil {
-		t.Logf("  ⚠ GET failed: %v", err)
-	} else {
-		resp.Body.Close()
-		t.Logf("  ✓ App -> HTTP %d", resp.StatusCode)
+	t.Log("Step 8: Wait for app to answer through Traefik (up to 2m)")
+	{
+		status := waitForRouting(t, "https://"+appHost+"/", 2*time.Minute)
+		t.Logf("  ✓ App -> HTTP %d", status)
 	}
 
 	// 9. Cleanup

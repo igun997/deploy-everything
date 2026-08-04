@@ -2,11 +2,23 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
 )
+
+// isDatabaseType reports whether the panel exposes database-only routes
+// (exposeService, enableService, updateCredentials) for this service type.
+func isDatabaseType(svcType string) bool {
+	switch svcType {
+	case "mysql", "mariadb", "postgres", "mongo", "redis":
+		return true
+	}
+	return false
+}
 
 func init() {
 	rootCmd.AddCommand(servicesCmd)
@@ -44,6 +56,18 @@ func init() {
 	// Compose-specific
 	servicesCmd.AddCommand(servicesSetSourceInlineCmd)
 	servicesCmd.AddCommand(servicesSetSourceGitComposeCmd)
+
+	// Panel schema requires `path` on both git source routes; default to repo root.
+	servicesSetGitCmd.Flags().String("path", "/", "Path inside the repo to build from")
+	servicesSetGitCmd.Flags().Bool("auto-deploy", true, "Redeploy on push")
+	servicesSetGithubCmd.Flags().String("path", "/", "Path inside the repo to build from")
+	servicesSetGithubCmd.Flags().Bool("auto-deploy", true, "Redeploy on push")
+	// Panel schema requires `rootPath` on the compose git source route.
+	servicesSetSourceGitComposeCmd.Flags().String("root-path", "/", "Path inside the repo holding the compose file")
+	servicesSetSourceGitComposeCmd.Flags().Bool("auto-deploy", true, "Redeploy on push")
+	servicesLogsCmd.Flags().String("type", "app", "Service type: app or compose")
+	servicesLogsCmd.Flags().String("compose-service", "", "Restrict compose logs to one internal compose service")
+	servicesLogsCmd.Flags().Int("limit", 200, "Max log lines")
 }
 
 func svcSelect(args []string) map[string]string {
@@ -51,6 +75,34 @@ func svcSelect(args []string) map[string]string {
 		"projectName": args[0],
 		"serviceName": args[1],
 	}
+}
+
+// redeployAfterConfig applies saved env/source/domain changes. Easypanel update
+// routes only persist config; deployService regenerates runtime configuration.
+func redeployAfterConfig(c *panelClient, project, service, svcType string) error {
+	if svcType != "app" && svcType != "compose" {
+		return nil
+	}
+	route := fmt.Sprintf("/api/trpc/services.%s.deployService", svcType)
+	return c.call(context.Background(), route, map[string]string{
+		"projectName": project,
+		"serviceName": service,
+	}, nil)
+}
+
+func currentAppDeploy(c *panelClient, project, service string) (map[string]any, error) {
+	var inspect TRPCResponse[map[string]any]
+	if err := c.call(context.Background(), "/api/trpc/services.app.inspectService", map[string]string{
+		"projectName": project,
+		"serviceName": service,
+	}, &inspect); err != nil {
+		return nil, err
+	}
+	deploy, _ := inspect.JSON["deploy"].(map[string]any)
+	if deploy == nil {
+		deploy = map[string]any{}
+	}
+	return deploy, nil
 }
 
 var servicesCreateCmd = &cobra.Command{
@@ -204,6 +256,11 @@ var servicesExposeCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(4),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c := newPanelClient()
+		// Only database service types have an exposeService route. app/compose
+		// return "Not found" from the panel, so fail with a usable message.
+		if !isDatabaseType(args[2]) {
+			return fmt.Errorf("expose is only supported for database types (mysql|mariadb|postgres|mongo|redis), got %q", args[2])
+		}
 		route := fmt.Sprintf("/api/trpc/services.%s.exposeService", args[2])
 		input := map[string]any{
 			"projectName": args[0],
@@ -234,7 +291,10 @@ var servicesSetImageCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Image set: %s/%s -> %s\n", args[0], args[1], args[2])
+		if err := redeployAfterConfig(c, args[0], args[1], "app"); err != nil {
+			return fmt.Errorf("apply image: %w", err)
+		}
+		fmt.Printf("Image set and deployed: %s/%s -> %s\n", args[0], args[1], args[2])
 		return nil
 	},
 }
@@ -256,52 +316,72 @@ var servicesSetEnvCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Env updated: %s/%s\n", args[0], args[1])
+		if err := redeployAfterConfig(c, args[0], args[1], args[2]); err != nil {
+			return fmt.Errorf("apply env: %w", err)
+		}
+		if args[2] == "app" || args[2] == "compose" {
+			fmt.Printf("Env updated and deployed: %s/%s\n", args[0], args[1])
+		} else {
+			fmt.Printf("Env updated: %s/%s\n", args[0], args[1])
+		}
 		return nil
 	},
 }
 
 var servicesSetGitCmd = &cobra.Command{
-	Use:   "set-git [project] [service] [repo] [branch]",
+	Use:   "set-git [project] [service] [repo] [ref]",
 	Short: "Set Git source for app service",
 	Args:  cobra.ExactArgs(4),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c := newPanelClient()
+		path, _ := cmd.Flags().GetString("path")
+		autoDeploy, _ := cmd.Flags().GetBool("auto-deploy")
+		// Panel schema requires repo, ref and path; "branch" is not a field.
 		input := map[string]any{
 			"projectName": args[0],
 			"serviceName": args[1],
 			"repo":        args[2],
-			"branch":      args[3],
-			"autoDeploy":  true,
+			"ref":         args[3],
+			"path":        path,
+			"autoDeploy":  autoDeploy,
 		}
 		err := c.call(context.Background(), "/api/trpc/services.app.updateSourceGit", input, nil)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Git source set: %s/%s -> %s@%s\n", args[0], args[1], args[2], args[3])
+		if err := redeployAfterConfig(c, args[0], args[1], "app"); err != nil {
+			return fmt.Errorf("apply git source: %w", err)
+		}
+		fmt.Printf("Git source set and deployed: %s/%s -> %s@%s (path %s)\n", args[0], args[1], args[2], args[3], path)
 		return nil
 	},
 }
 
 var servicesSetGithubCmd = &cobra.Command{
-	Use:   "set-github [project] [service] [owner] [repo] [branch]",
+	Use:   "set-github [project] [service] [owner] [repo] [ref]",
 	Short: "Set GitHub source for app service",
 	Args:  cobra.ExactArgs(5),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c := newPanelClient()
+		path, _ := cmd.Flags().GetString("path")
+		autoDeploy, _ := cmd.Flags().GetBool("auto-deploy")
 		input := map[string]any{
 			"projectName": args[0],
 			"serviceName": args[1],
 			"owner":       args[2],
 			"repo":        args[3],
-			"branch":      args[4],
-			"autoDeploy":  true,
+			"ref":         args[4],
+			"path":        path,
+			"autoDeploy":  autoDeploy,
 		}
 		err := c.call(context.Background(), "/api/trpc/services.app.updateSourceGithub", input, nil)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("GitHub source set: %s/%s -> %s/%s@%s\n", args[0], args[1], args[2], args[3], args[4])
+		if err := redeployAfterConfig(c, args[0], args[1], "app"); err != nil {
+			return fmt.Errorf("apply GitHub source: %w", err)
+		}
+		fmt.Printf("GitHub source set and deployed: %s/%s -> %s/%s@%s (path %s)\n", args[0], args[1], args[2], args[3], args[4], path)
 		return nil
 	},
 }
@@ -321,7 +401,10 @@ var servicesSetDockerfileCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Dockerfile set: %s/%s\n", args[0], args[1])
+		if err := redeployAfterConfig(c, args[0], args[1], "app"); err != nil {
+			return fmt.Errorf("apply Dockerfile source: %w", err)
+		}
+		fmt.Printf("Dockerfile set and deployed: %s/%s\n", args[0], args[1])
 		return nil
 	},
 }
@@ -341,7 +424,10 @@ var servicesSetBuildCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Build type set: %s/%s -> %s\n", args[0], args[1], args[2])
+		if err := redeployAfterConfig(c, args[0], args[1], "app"); err != nil {
+			return fmt.Errorf("apply build type: %w", err)
+		}
+		fmt.Printf("Build type set and deployed: %s/%s -> %s\n", args[0], args[1], args[2])
 		return nil
 	},
 }
@@ -393,6 +479,9 @@ var servicesUpdateResourcesCmd = &cobra.Command{
 	Short: "Update resource limits (CPU cores, memory MB)",
 	Args:  cobra.ExactArgs(5),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if args[2] == "compose" {
+			return fmt.Errorf("compose has no updateResources route; set resources per service in the compose file")
+		}
 		c := newPanelClient()
 		route := fmt.Sprintf("/api/trpc/services.%s.updateResources", args[2])
 		input := map[string]any{
@@ -407,7 +496,10 @@ var servicesUpdateResourcesCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Resources updated: %s/%s (cpu=%s, mem=%sMB)\n", args[0], args[1], args[3], args[4])
+		if err := redeployAfterConfig(c, args[0], args[1], args[2]); err != nil {
+			return fmt.Errorf("apply resources: %w", err)
+		}
+		fmt.Printf("Resources updated and applied: %s/%s (cpu=%s, mem=%sMB)\n", args[0], args[1], args[3], args[4])
 		return nil
 	},
 }
@@ -417,18 +509,28 @@ var servicesUpdateDeployCmd = &cobra.Command{
 	Short: "Update deploy config (replicas count)",
 	Args:  cobra.ExactArgs(4),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if args[2] != "app" {
+			return fmt.Errorf("only app services have updateDeploy; set compose replicas in the compose file")
+		}
 		c := newPanelClient()
-		route := fmt.Sprintf("/api/trpc/services.%s.updateDeploy", args[2])
+		deploy, err := currentAppDeploy(c, args[0], args[1])
+		if err != nil {
+			return fmt.Errorf("inspect deploy config: %w", err)
+		}
+		deploy["replicas"] = mustInt(args[3])
 		input := map[string]any{
 			"projectName": args[0],
 			"serviceName": args[1],
-			"replicas":    mustInt(args[3]),
+			"deploy":      deploy,
 		}
-		err := c.call(context.Background(), route, input, nil)
+		err = c.call(context.Background(), "/api/trpc/services.app.updateDeploy", input, nil)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Deploy config updated: %s/%s (replicas=%s)\n", args[0], args[1], args[3])
+		if err := redeployAfterConfig(c, args[0], args[1], args[2]); err != nil {
+			return fmt.Errorf("apply deploy config: %w", err)
+		}
+		fmt.Printf("Deploy config updated and applied: %s/%s (replicas=%s)\n", args[0], args[1], args[3])
 		return nil
 	},
 }
@@ -476,18 +578,78 @@ var servicesLogsCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c := newPanelClient()
-		input := map[string]string{
+		svcType, _ := cmd.Flags().GetString("type")
+		composeService, _ := cmd.Flags().GetString("compose-service")
+		limit, _ := cmd.Flags().GetInt("limit")
+
+		input := map[string]any{
 			"projectName": args[0],
 			"serviceName": args[1],
+			"limit":       limit,
 		}
-		var resp TRPCResponse[string]
-		err := c.call(context.Background(), "/api/trpc/logs.getServiceLogs", input, &resp)
-		if err != nil {
+		// The panel serves compose stacks from a separate route.
+		route := "/api/trpc/logs.queryServiceLogs"
+		if svcType == "compose" {
+			route = "/api/trpc/logs.queryComposeServiceLogs"
+			if composeService != "" {
+				input["composeInternalService"] = composeService
+			}
+		}
+
+		var resp TRPCResponse[logQueryResult]
+		if err := c.call(context.Background(), route, input, &resp); err != nil {
 			return err
 		}
-		fmt.Println(resp.JSON)
+		for _, line := range flattenLogLines(resp.JSON) {
+			fmt.Println(line)
+		}
 		return nil
 	},
+}
+
+// logQueryResult mirrors the panel's log store response: label-grouped streams
+// each holding [timestamp, line] pairs.
+type logQueryResult struct {
+	Entries []struct {
+		Stream map[string]string   `json:"stream"`
+		Values [][]json.RawMessage `json:"values"`
+	} `json:"entries"`
+}
+
+// flattenLogLines returns log lines oldest first.
+func flattenLogLines(r logQueryResult) []string {
+	type row struct {
+		ts   string
+		line string
+	}
+	var rows []row
+	for _, group := range r.Entries {
+		for _, pair := range group.Values {
+			if len(pair) < 2 {
+				continue
+			}
+			rows = append(rows, row{ts: rawJSONText(pair[0]), line: rawJSONText(pair[1])})
+		}
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if len(rows[i].ts) != len(rows[j].ts) {
+			return len(rows[i].ts) < len(rows[j].ts)
+		}
+		return rows[i].ts < rows[j].ts
+	})
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.line)
+	}
+	return out
+}
+
+func rawJSONText(raw json.RawMessage) string {
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	return strings.Trim(string(raw), `"`)
 }
 
 // --- Compose-specific ---
@@ -499,16 +661,20 @@ var servicesSetSourceInlineCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c := newPanelClient()
 		input := map[string]any{
-			"projectName":    args[0],
-			"serviceName":    args[1],
-			"composeFile":    args[2],
-			"composeContent": args[3],
+			"projectName": args[0],
+			"serviceName": args[1],
+			"composeFile": args[2],
+			// Panel schema calls this field "content", not "composeContent".
+			"content": args[3],
 		}
 		err := c.call(context.Background(), "/api/trpc/services.compose.updateSourceInline", input, nil)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Inline source set: %s/%s\n", args[0], args[1])
+		if err := redeployAfterConfig(c, args[0], args[1], "compose"); err != nil {
+			return fmt.Errorf("apply inline source: %w", err)
+		}
+		fmt.Printf("Inline source set and deployed: %s/%s\n", args[0], args[1])
 		return nil
 	},
 }
@@ -519,19 +685,26 @@ var servicesSetSourceGitComposeCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(5),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c := newPanelClient()
+		rootPath, _ := cmd.Flags().GetString("root-path")
+		autoDeploy, _ := cmd.Flags().GetBool("auto-deploy")
 		input := map[string]any{
 			"projectName": args[0],
 			"serviceName": args[1],
 			"repo":        args[2],
 			"ref":         args[3],
 			"composeFile": args[4],
-			"autoDeploy":  true,
+			// Panel schema requires rootPath.
+			"rootPath":   rootPath,
+			"autoDeploy": autoDeploy,
 		}
 		err := c.call(context.Background(), "/api/trpc/services.compose.updateSourceGit", input, nil)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Git compose source set: %s/%s -> %s@%s\n", args[0], args[1], args[2], args[3])
+		if err := redeployAfterConfig(c, args[0], args[1], "compose"); err != nil {
+			return fmt.Errorf("apply compose git source: %w", err)
+		}
+		fmt.Printf("Git compose source set and deployed: %s/%s -> %s@%s\n", args[0], args[1], args[2], args[3])
 		return nil
 	},
 }

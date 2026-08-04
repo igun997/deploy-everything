@@ -246,6 +246,8 @@ func TestGRPC_DeployContainerE2E(t *testing.T) {
 
 	// 9. Remove custom domain
 	t.Log("Step 9: RemoveDomain")
+	// Legacy clients only send domain_id. Server resolves target before delete,
+	// then redeploys routing automatically.
 	_, err = client.RemoveDomain(ctx, &pb.RemoveDomainRequest{DomainId: addResp.DomainId})
 	if err != nil {
 		t.Fatalf("RemoveDomain: %v", err)
