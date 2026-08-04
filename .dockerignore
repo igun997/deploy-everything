@@ -1,0 +1,13 @@
+.git
+.github
+.env
+.env.*
+!.env.example
+dist/
+*_test.go
+deploy-everything
+grpc-server
+README.md
+Makefile
+Dockerfile
+.dockerignore
