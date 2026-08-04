@@ -368,11 +368,15 @@ One `Dockerfile`, two final stages, both distroless + static (`CGO_ENABLED=0`), 
 ```bash
 # Run the gRPC server
 docker run --rm -p 50051:50051 --env-file .env \
-  ghcr.io/igun997/deploy-everything:dev
+  ghcr.io/igun997/deploy-everything:0.0.1
 
 # Run a CLI command
 docker run --rm --env-file .env \
-  ghcr.io/igun997/deploy-everything-cli:dev projects list
+  ghcr.io/igun997/deploy-everything-cli:0.0.1 projects list
+
+# Bleeding edge (current master)
+docker run --rm --env-file .env \
+  ghcr.io/igun997/deploy-everything-cli:dev version
 ```
 
 ---
@@ -389,13 +393,13 @@ docker run --rm --env-file .env \
 | Git event | Image tags |
 |-----------|-----------|
 | push/merge to `master` | `dev`, `dev-<short-sha>` |
-| tag `v0.0.1` (any `0.x.y`) | `0.0.1`, `0.0`, `latest` |
+| tag `v0.0.1` | `0.0.1`, `0.0`, `0`, `latest` |
 | tag `v1.2.3` | `1.2.3`, `1.2`, `1`, `latest` |
 | pre-release tag `v1.2.3-rc1` | `1.2.3-rc1` only (no `latest`, no `1.2`/`1`) |
 
 So `:dev` always points at the current `master`, `:latest` always points at the newest stable release.
 
-`0.x.y` tags intentionally get no major-only tag — `docker/metadata-action` skips `{{major}}` for `0.x` because semver treats it as initial development with no compatibility guarantee.
+The leading `v` is stripped from image tags: git tag `v0.0.1` produces image tag `0.0.1`. The binaries still report the full `v0.0.1` from `version`.
 
 ### Cutting a release
 
