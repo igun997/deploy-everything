@@ -90,8 +90,10 @@ func TestSupportWindowMatchesPinnedSurfaces(t *testing.T) {
 		t.Fatalf("parse MaxTestedVersion: %v", err)
 	}
 
-	if oldest.Compare(minV) < 0 {
-		t.Errorf("pinned surface %s is older than MinSupportedVersion %s", oldest, MinSupportedVersion)
+	if oldest.Compare(minV) != 0 {
+		// A floor without a fixture would never be exercised by
+		// TestRequiredRoutesExistInEverySupportedPanel.
+		t.Errorf("oldest pinned surface is %s but MinSupportedVersion is %s", oldest, MinSupportedVersion)
 	}
 	if newest.Compare(maxV) != 0 {
 		t.Errorf("newest pinned surface is %s but MaxTestedVersion is %s", newest, MaxTestedVersion)

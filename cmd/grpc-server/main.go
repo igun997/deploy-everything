@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,7 +42,7 @@ func main() {
 	// Probe the panel version so route drift shows up at boot instead of on the
 	// first failing RPC. Never fatal: a slow or briefly unreachable panel should
 	// not stop the server from serving.
-	if os.Getenv("EASYPANEL_SKIP_VERSION_CHECK") == "" {
+	if !envBool("EASYPANEL_SKIP_VERSION_CHECK") {
 		reportPanelVersion(ep, endpoint)
 	}
 
@@ -75,6 +76,14 @@ func main() {
 	if err := grpcServer.Serve(lis); err != nil {
 		log.Fatalf("serve: %v", err)
 	}
+}
+
+// envBool reads a boolean switch. Anything Go's parser rejects (including an
+// unset value) counts as false, so EASYPANEL_SKIP_VERSION_CHECK=0 keeps the
+// probe enabled.
+func envBool(key string) bool {
+	v, err := strconv.ParseBool(os.Getenv(key))
+	return err == nil && v
 }
 
 // reportPanelVersion logs the panel version and whether it falls inside the

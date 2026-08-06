@@ -43,9 +43,9 @@ def match_block(src, open_idx):
 
 
 def find_var_object(src, name):
-    m = re.search(r"(?:^|[;\s,{])var\s+" + re.escape(name) + r"\s*=\s*\{", src)
+    m = re.search(r"(?<![\w$.])var\s+" + re.escape(name) + r"\s*=\s*\{", src)
     if not m:
-        m = re.search(r"(?:^|[;\s,{])" + re.escape(name) + r"\s*=\s*\{", src)
+        m = re.search(r"(?<![\w$.])" + re.escape(name) + r"\s*=\s*\{", src)
     if not m:
         return None
     body, _ = match_block(src, m.end() - 1)
@@ -128,7 +128,7 @@ def resolve_schema(src, expr, depth=0):
     m = re.match(r"^([A-Za-z_$][\w$]*)$", expr)
     if m:
         name = m.group(1)
-        mm = re.search(r"(?:^|[;\s,{])var\s+" + re.escape(name) + r"\s*=\s*", src)
+        mm = re.search(r"(?<![\w$.])var\s+" + re.escape(name) + r"\s*=\s*", src)
         if mm:
             tail = src[mm.end() : mm.end() + 4000]
             return resolve_schema(src, tail.split(";var ")[0], depth + 1)

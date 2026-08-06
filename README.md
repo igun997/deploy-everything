@@ -387,8 +387,10 @@ The panel's route surface is pinned in `internal/easypanel/testdata/panel-surfac
 extracted from the official `easypanel/easypanel` images. Every route this project
 calls is listed in `internal/easypanel/routes.go`, and
 `TestRequiredRoutesExistInEverySupportedPanel` asserts each one exists in every
-pinned release. Across `2.32.2`, `2.33.0` and `2.33.1` the 375 panel procedures
-and their input fields are identical, which is why one code path covers the range.
+pinned release. Both bounds of the window are backed by a pinned surface: `2.32.0`,
+`2.32.2`, `2.33.0` and `2.33.1` expose the same routes with identical input fields
+(374 procedures in `2.32.0`, 375 from `2.32.2` on, the addition being unrelated to
+this project), which is why one code path covers the range.
 
 The gRPC server probes the live panel version at startup (`GET /api/openapi.json`,
 the one version route present in all supported releases) and logs whether it falls
@@ -399,12 +401,13 @@ inside that window. Set `EASYPANEL_SKIP_VERSION_CHECK=1` to skip the probe.
 deploy-everything settings panel-version
 
 # Re-pin the route surface after a panel upgrade (needs docker + python3)
-scripts/panel-surface.sh 2.32.2 2.33.0 2.33.1
+scripts/panel-surface.sh 2.32.0 2.32.2 2.33.0 2.33.1
 go test ./internal/easypanel/ -run TestRequiredRoutes -v
 ```
 
 After adding a newer release, bump `MaxTestedVersion` in
-`internal/easypanel/version.go` to match the newest pinned file.
+`internal/easypanel/version.go` to match the newest pinned file. `MinSupportedVersion`
+must equal the oldest pinned file; the tests enforce both.
 
 ---
 
@@ -419,7 +422,7 @@ When aggregation is off, the panel answers log queries with an opaque
 `[BAD_REQUEST] fetch failed`. `GetLogs` prechecks `logs.getSettings` and returns
 `FailedPrecondition` with the reason instead:
 
-```
+```text
 panel log aggregation is disabled, so Loki is not deployed and the panel has no
 log source. Enable it in the Easypanel UI under Settings -> Logs (requires a
 license with advanced monitoring), then retry GetLogs.

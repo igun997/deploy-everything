@@ -13,9 +13,8 @@ import (
 
 // Supported panel range. The route surface this project depends on
 // (services.app.*, services.compose.*, domains.*, logs.*, projects.*) is
-// byte-identical across 2.32.0 through 2.33.1; MinSupportedVersion is the
-// oldest release verified against the pinned route surfaces in testdata, and
-// MaxTestedVersion is the newest.
+// identical across 2.32.0 through 2.33.1. Both bounds are backed by pinned
+// route surfaces in testdata, and MinSupportedVersion must match the oldest one.
 const (
 	MinSupportedVersion = "2.32.0"
 	MaxTestedVersion    = "2.33.1"
@@ -162,6 +161,16 @@ func (c *Client) LogAggregation(ctx context.Context) (*LogSettings, error) {
 	c.logs = resp.JSON
 	c.logsExpiry = time.Now().Add(logSettingsTTL)
 	return c.logs, nil
+}
+
+// InvalidateLogAggregation drops the cached log settings. Callers use this after
+// acting on a "disabled" result so that enabling aggregation in the panel takes
+// effect on the next call instead of after the cache TTL.
+func (c *Client) InvalidateLogAggregation() {
+	c.logsMu.Lock()
+	defer c.logsMu.Unlock()
+	c.logs = nil
+	c.logsExpiry = time.Time{}
 }
 
 // versionState is embedded in Client; kept here so the cache fields live next

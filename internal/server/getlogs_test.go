@@ -162,3 +162,34 @@ func TestGetLogsRejectsInvalidStream(t *testing.T) {
 		t.Error("invalid stream must be rejected before calling the panel")
 	}
 }
+
+// Enabling log aggregation must take effect on the next call: the disabled
+// precheck drops the cached settings instead of waiting out the cache TTL.
+func TestGetLogsRechecksSettingsAfterDisabledResult(t *testing.T) {
+	panel := newFakePanel(t, map[string]string{
+		easypanel.RouteLogsGetSettings:  `{"json":null}`,
+		easypanel.RouteQueryServiceLogs: `{"json":{"entries":[{"stream":{},"values":[["1","up"]]}]}}`,
+	})
+	srv := panel.newServer()
+
+	if _, err := srv.GetLogs(context.Background(), &pb.GetLogsRequest{
+		Project: "pods", Service: "api",
+	}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("want FailedPrecondition on the first call, got %v", err)
+	}
+
+	panel.set(easypanel.RouteLogsGetSettings, logsEnabled)
+
+	resp, err := srv.GetLogs(context.Background(), &pb.GetLogsRequest{
+		Project: "pods", Service: "api",
+	})
+	if err != nil {
+		t.Fatalf("GetLogs after enabling aggregation: %v", err)
+	}
+	if resp.Logs != "up" {
+		t.Errorf("want logs after enabling aggregation, got %q", resp.Logs)
+	}
+	if got := panel.callCount(easypanel.RouteLogsGetSettings); got != 2 {
+		t.Errorf("want the settings route re-queried, got %d calls", got)
+	}
+}

@@ -47,7 +47,9 @@ func (p *fakePanel) handle(w http.ResponseWriter, r *http.Request) {
 	p.calls[route] = append(p.calls[route], envelope.JSON)
 	p.mu.Unlock()
 
+	p.mu.Lock()
 	resp, ok := p.responses[route]
+	p.mu.Unlock()
 	if !ok {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"json":{"code":"NOT_FOUND","status":404,"message":"route ` + route + ` not stubbed"}}`))
@@ -75,6 +77,13 @@ func (p *fakePanel) input(route string, n int) map[string]any {
 		p.t.Fatalf("route %s was called %d times, wanted call %d", route, len(calls), n+1)
 	}
 	return calls[n]
+}
+
+// set replaces the canned response for a route mid-test.
+func (p *fakePanel) set(route, response string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.responses[route] = response
 }
 
 func (p *fakePanel) callCount(route string) int {

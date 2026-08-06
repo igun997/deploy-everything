@@ -799,6 +799,9 @@ func (s *PaaSServer) GetLogs(ctx context.Context, req *pb.GetLogsRequest) (*pb.G
 	// when log aggregation is enabled. Checking first turns the panel's opaque
 	// "fetch failed" into an actionable error.
 	if settings, err := s.ep.LogAggregation(ctx); err == nil && (settings == nil || !settings.Enabled) {
+		// Drop the cached result so enabling aggregation in the panel takes effect
+		// on the next call rather than after the cache TTL.
+		s.ep.InvalidateLogAggregation()
 		return nil, status.Error(codes.FailedPrecondition, logAggregationDisabledMsg)
 	}
 

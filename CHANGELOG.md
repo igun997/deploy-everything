@@ -5,8 +5,8 @@ All notable changes to this project are documented here. Versions follow the
 
 ## v0.1.0
 
-Supported Easypanel versions: **2.32.0 .. 2.33.1** (verified against the pinned
-route surfaces in `internal/easypanel/testdata/`).
+Supported Easypanel versions: **2.32.0 .. 2.33.1**, both bounds backed by pinned
+route surfaces in `internal/easypanel/testdata/`.
 
 ### Breaking
 
@@ -49,12 +49,16 @@ route surfaces in `internal/easypanel/testdata/`).
 
 - Every panel route is declared in `internal/easypanel/routes.go` instead of being
   spread across string literals.
-- Pinned panel route surfaces for 2.32.2, 2.33.0 and 2.33.1 with tests asserting
-  every route used still exists, and that its input shape is unchanged across the
-  supported range. All three releases expose the same 375 procedures.
+- Pinned panel route surfaces for 2.32.0, 2.32.2, 2.33.0 and 2.33.1 with tests
+  asserting every route used still exists, that its input shape is unchanged across
+  the supported range, and that the declared window matches the pinned files.
 - New unit tests cover log filter forwarding, limit clamping, precondition
   mapping, runtime status assembly, env redaction, version parsing and the panel
   version probe. New live test `TestGRPC_RuntimeStatusAndLogs`.
+- Enabling log aggregation now takes effect on the next `GetLogs` call: the
+  disabled precheck invalidates the cached settings instead of waiting out the TTL.
+- `EASYPANEL_SKIP_VERSION_CHECK` is parsed as a boolean, so `=0` no longer skips
+  the probe.
 
 ## v0.0.2
 

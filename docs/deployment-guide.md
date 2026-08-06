@@ -866,7 +866,7 @@ After a panel upgrade past the tested maximum, re-pin the route surface and run 
 compatibility test:
 
 ```bash
-scripts/panel-surface.sh 2.32.2 2.33.0 <new-version>
+scripts/panel-surface.sh 2.32.0 2.32.2 2.33.0 <new-version>
 go test ./internal/easypanel/ -run TestRequiredRoutes -v
 ```
 
