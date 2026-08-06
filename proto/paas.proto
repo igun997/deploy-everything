@@ -121,6 +121,10 @@ message GetServiceStatusRequest {
   string project = 1;
   string service = 2;
   string service_type = 3;
+  // Return environment variable values in clear text. Off by default: the
+  // panel stores secrets in env, and every gRPC token can read every project.
+  // With this unset, values are replaced by <redacted> and only keys are shown.
+  bool include_env = 4;
 }
 
 message GetServiceStatusResponse {
@@ -128,9 +132,30 @@ message GetServiceStatusResponse {
   string type = 2;
   bool enabled = 3;
   string image = 4;
+  // Saved env content. Values are redacted unless the request sets include_env.
   string env = 5;
   repeated string domains = 6;
   string deploy_url = 7;
+  // Runtime state derived from the panel's Docker view:
+  // running, stopped, or unknown when the panel refuses the container query.
+  string status = 8;
+  // Running containers backing this service.
+  repeated ContainerStatus containers = 9;
+  int32 running_containers = 10;
+  // Internal compose service names. Empty for non-compose services.
+  repeated string compose_services = 11;
+}
+
+message ContainerStatus {
+  string id = 1;
+  string name = 2;
+  string image = 3;
+  // Docker state, e.g. running.
+  string state = 4;
+  // Human readable status, e.g. "Up 2 hours".
+  string status = 5;
+  // Unix seconds.
+  int64 created = 6;
 }
 
 // --- List ---
@@ -253,8 +278,18 @@ message GetLogsRequest {
   string service_type = 3;
   // Optional: restrict compose logs to one internal compose service.
   string compose_service = 4;
-  // Optional: max log lines to return. Defaults to 200.
+  // Optional: max log lines to return. Defaults to 200, panel maximum is 1000.
   int32 limit = 5;
+  // Optional: stdout or stderr.
+  string stream = 6;
+  // Optional: keep only these detected levels (info, warn, error, ...).
+  repeated string levels = 7;
+  // Optional: case-insensitive substring filter applied by the log store.
+  string search = 8;
+  // Optional window bounds. Unix nanoseconds or RFC3339, as accepted by Loki.
+  // Supplying start switches the query to forward (oldest first) direction.
+  string start = 9;
+  string end = 10;
 }
 
 message GetLogsResponse {

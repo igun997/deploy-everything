@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,8 +15,10 @@ import (
 	pb "github.com/igun997/deploy-everything/proto"
 	"github.com/joho/godotenv"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 func init() {
@@ -446,4 +449,102 @@ func TestGRPC_UpdateResources(t *testing.T) {
 		t.Fatalf("Destroy: %v", err)
 	}
 	t.Log("  ✓ destroyed")
+}
+
+// TestGRPC_RuntimeStatusAndLogs covers the runtime half of GetServiceStatus and
+// the log path. Log aggregation is a licensed panel feature, so the log
+// assertions adapt: a panel without it must answer FailedPrecondition rather
+// than leaking the panel's opaque "fetch failed".
+func TestGRPC_RuntimeStatusAndLogs(t *testing.T) {
+	client, cleanup := startTestServer(t)
+	defer cleanup()
+
+	ctx := authCtx()
+	project := "pods"
+	service := "status-e2e"
+
+	client.DestroyService(ctx, &pb.DestroyServiceRequest{
+		Project: project, Service: service, ServiceType: "app",
+	})
+
+	if _, err := client.DeployContainer(ctx, &pb.DeployContainerRequest{
+		Project: project,
+		Service: service,
+		Image:   "nginx:alpine",
+		Port:    80,
+		Env:     map[string]string{"API_KEY": "e2e-secret-value"},
+	}); err != nil {
+		t.Fatalf("DeployContainer: %v", err)
+	}
+	defer client.DestroyService(ctx, &pb.DestroyServiceRequest{
+		Project: project, Service: service, ServiceType: "app",
+	})
+
+	// Swarm needs a moment to report a running task.
+	var status *pb.GetServiceStatusResponse
+	for attempt := 0; attempt < 10; attempt++ {
+		var err error
+		status, err = client.GetServiceStatus(ctx, &pb.GetServiceStatusRequest{
+			Project: project, Service: service, ServiceType: "app",
+		})
+		if err != nil {
+			t.Fatalf("GetServiceStatus: %v", err)
+		}
+		if status.Status == "running" {
+			break
+		}
+		time.Sleep(3 * time.Second)
+	}
+
+	if status.Status != "running" {
+		t.Fatalf("  ✗ expected running status, got %q (containers=%d)", status.Status, status.RunningContainers)
+	}
+	if status.RunningContainers < 1 || len(status.Containers) < 1 {
+		t.Fatalf("  ✗ expected at least one container, got %d", status.RunningContainers)
+	}
+	c := status.Containers[0]
+	if c.Id == "" || c.Name == "" || c.State != "running" {
+		t.Fatalf("  ✗ incomplete container payload: %+v", c)
+	}
+	t.Logf("  ✓ status=%s containers=%d first=%s (%s, %s)",
+		status.Status, status.RunningContainers, c.Name, c.Image, c.Status)
+
+	_, err := client.GetLogs(ctx, &pb.GetLogsRequest{
+		Project: project, Service: service, ServiceType: "app", Limit: 10,
+	})
+	switch {
+	case err == nil:
+		t.Log("  ✓ GetLogs returned entries (panel log aggregation is enabled)")
+	case grpcstatus.Code(err) == codes.FailedPrecondition:
+		t.Logf("  ✓ GetLogs reported the panel precondition: %v", grpcstatus.Convert(err).Message())
+	default:
+		t.Fatalf("GetLogs: unexpected error: %v", err)
+	}
+
+	// Guardrail: an unsupported stream value must never reach the panel.
+	_, err = client.GetLogs(ctx, &pb.GetLogsRequest{
+		Project: project, Service: service, ServiceType: "app", Stream: "stdio",
+	})
+	if grpcstatus.Code(err) != codes.InvalidArgument {
+		t.Fatalf("want InvalidArgument for a bad stream, got %v", err)
+	}
+	t.Log("  ✓ invalid stream rejected locally")
+
+	// Env values are secrets: they must not come back unless asked for.
+	if strings.Contains(status.Env, "e2e-secret-value") {
+		t.Fatalf("  ✗ env value leaked without include_env: %q", status.Env)
+	}
+	if !strings.Contains(status.Env, "API_KEY=<redacted>") {
+		t.Fatalf("  ✗ expected redacted env key, got %q", status.Env)
+	}
+	withEnv, err := client.GetServiceStatus(ctx, &pb.GetServiceStatusRequest{
+		Project: project, Service: service, ServiceType: "app", IncludeEnv: true,
+	})
+	if err != nil {
+		t.Fatalf("GetServiceStatus(include_env): %v", err)
+	}
+	if !strings.Contains(withEnv.Env, "e2e-secret-value") {
+		t.Fatalf("  ✗ include_env should return values, got %q", withEnv.Env)
+	}
+	t.Log("  ✓ env redacted by default, returned with include_env")
 }

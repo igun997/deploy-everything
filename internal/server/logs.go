@@ -11,6 +11,13 @@ import (
 // defaultLogLimit matches what the panel UI requests for an initial log view.
 const defaultLogLimit = 200
 
+// maxLogLimit is the panel's zod ceiling on logs.query*ServiceLogs limit.
+// Sending more is rejected as a validation error, so clamp instead.
+const maxLogLimit = 1000
+
+// validLogStreams are the only stream values the panel accepts.
+var validLogStreams = map[string]bool{"stdout": true, "stderr": true}
+
 // lokiStream is one label-set group in a panel log response. The panel proxies
 // its log store (Loki-shaped), so each group carries a label map plus
 // [timestamp, line] pairs.
