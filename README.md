@@ -35,6 +35,8 @@ A Go toolkit for managing [Easypanel](https://easypanel.io) deployments — both
 - **Domain Management** — Default subdomains + custom domains with HTTPS
 - **Lifecycle Control** — Start, stop, restart, scale, update env/resources
 - **Resource Limits** — CPU and memory constraints per service
+- **Runtime Status** — Live container state, image, and compose sub-services per service
+- **Version Pinned** — Panel route surface pinned per Easypanel release, checked by tests and at startup
 
 ## Quick Start
 
@@ -180,7 +182,7 @@ Tokens are configured via `GRPC_AUTH_TOKENS` (comma-separated). Tokens grant pan
 | `DeployContainer` | Deploy Docker image → create service + set image + env + deploy + auto-domain |
 | `DeployCompose` | Deploy docker-compose stack (strips `ports:`, routes via `composeService`) |
 | `DestroyService` | Remove service and all associated domains |
-| `GetServiceStatus` | Service details: name, type, image, env, domains, deploy URL |
+| `GetServiceStatus` | Service config (name, type, image, env, domains, deploy URL) plus runtime state (`status`, running containers, compose sub-services). Env values are redacted unless `include_env` is set |
 | `ListServices` | All services in a project |
 | `AddDomain` | Attach domain to service (supports compose sub-services) |
 | `RemoveDomain` | Detach domain by ID |
@@ -189,7 +191,7 @@ Tokens are configured via `GRPC_AUTH_TOKENS` (comma-separated). Tokens grant pan
 | `RestartService` | Restart service |
 | `StopService` | Stop service |
 | `StartService` | Start service |
-| `GetLogs` | Fetch app/compose logs with structured entries and flat text |
+| `GetLogs` | Fetch app/compose logs with structured entries and flat text. Requires panel log aggregation (see [Logs](#logs)) |
 | `ScaleService` | Set replica count |
 | `UpdateResources` | Set CPU/memory limits |
 | `UpdateDeploy` | Set app replicas, zero-downtime behavior, and command |
@@ -281,9 +283,13 @@ grpcurl -plaintext -H "authorization: your-token" -d '{
 │   ├── auth/
 │   │   └── interceptor.go     # gRPC auth interceptor (unary + stream)
 │   ├── easypanel/
-│   │   └── client.go          # Reusable Easypanel HTTP client
+│   │   ├── client.go          # Reusable Easypanel HTTP client
+│   │   ├── routes.go          # Every panel route this project calls
+│   │   ├── version.go         # Panel version probe + supported range + log settings
+│   │   └── testdata/          # Pinned panel route surfaces (2.32.2 / 2.33.0 / 2.33.1)
 │   ├── server/
-│   │   └── paas.go            # PaaS gRPC service implementation
+│   │   ├── paas.go            # PaaS gRPC service implementation
+│   │   └── logs.go            # Panel log response flattening
 │   └── version/
 │       └── version.go         # Build metadata injected via -ldflags
 ├── proto/
@@ -293,10 +299,14 @@ grpcurl -plaintext -H "authorization: your-token" -d '{
 ├── .github/workflows/
 │   ├── ci.yml                 # PR checks: fmt, vet, test, build, image build
 │   └── release.yml            # master -> :dev images, tags -> release + binaries
+├── scripts/
+│   ├── panel-surface.sh       # Re-pin panel route surfaces from official images
+│   └── extract-panel-surface.py  # Route/input extractor for the panel bundle
 ├── Dockerfile                 # Multi-stage, multi-arch (targets: server, cli)
 ├── Makefile                   # build / test / cross / docker targets
 ├── .dockerignore
 ├── grpc_e2e_test.go           # E2E tests (live panel)
+├── CHANGELOG.md               # Release notes per version
 ├── .env.example               # Environment template
 ├── .gitignore
 ├── go.mod
@@ -320,9 +330,122 @@ The gRPC server **automatically strips `ports:` directives** from compose conten
 
 ---
 
+## Service status
+
+`GetServiceStatus` merges the panel's stored configuration with the live Docker
+view, so a single call answers both "how is it configured" and "is it up":
+
+```jsonc
+{
+  "name": "hermes-a1",
+  "type": "compose",
+  "enabled": true,
+  "image": "nousresearch/hermes-agent:v2026.8.3",
+  "env": "API_KEY=<redacted>",       // values hidden unless include_env is set
+  "domains": ["pods-hermes-a1-agent.cv911b.easypanel.host"],
+  "status": "running",                // running | stopped | unknown
+  "runningContainers": 1,
+  "containers": [{
+    "id": "21bb7f989f0f",
+    "name": "pods_hermes-a1-agent-1",
+    "image": "nousresearch/hermes-agent:v2026.8.3",
+    "state": "running",
+    "status": "Up 47 hours"
+  }],
+  "composeServices": ["agent"]       // compose only
+}
+```
+
+The panel reports only running containers, so an empty list means stopped. If the
+panel refuses the container query the RPC still returns the configuration with
+`status: "unknown"` instead of failing. Compose services have no configured image,
+so `image` falls back to the running container's image.
+
+### Env values are redacted by default
+
+Easypanel stores secrets in the same env blob its inspect routes return, and a
+gRPC token is panel-wide: any caller can read any project. `GetServiceStatus`
+therefore returns keys with `<redacted>` values. Set `include_env: true` to get
+clear text:
+
+```bash
+grpcurl -plaintext -H "authorization: Bearer $TOKEN" \
+  -d '{"project":"demo","service":"api","serviceType":"app","includeEnv":true}' \
+  localhost:50051 paas.PaaS/GetServiceStatus
+```
+
+---
+
+## Supported Easypanel versions
+
+| | Version |
+|---|---|
+| Minimum supported | `2.32.0` |
+| Newest tested | `2.33.1` |
+
+The panel's route surface is pinned in `internal/easypanel/testdata/panel-surface-*.json`,
+extracted from the official `easypanel/easypanel` images. Every route this project
+calls is listed in `internal/easypanel/routes.go`, and
+`TestRequiredRoutesExistInEverySupportedPanel` asserts each one exists in every
+pinned release. Both bounds of the window are backed by a pinned surface: `2.32.0`,
+`2.32.2`, `2.33.0` and `2.33.1` expose the same routes with identical input fields
+(374 procedures in `2.32.0`, 375 from `2.32.2` on, the addition being unrelated to
+this project), which is why one code path covers the range.
+
+The gRPC server probes the live panel version at startup (`GET /api/openapi.json`,
+the one version route present in all supported releases) and logs whether it falls
+inside that window. Set `EASYPANEL_SKIP_VERSION_CHECK=1` to skip the probe.
+
+```bash
+# Which panel am I talking to?
+deploy-everything settings panel-version
+
+# Re-pin the route surface after a panel upgrade (needs docker + python3)
+scripts/panel-surface.sh 2.32.0 2.32.2 2.33.0 2.33.1
+go test ./internal/easypanel/ -run TestRequiredRoutes -v
+```
+
+After adding a newer release, bump `MaxTestedVersion` in
+`internal/easypanel/version.go` to match the newest pinned file. `MinSupportedVersion`
+must equal the oldest pinned file; the tests enforce both.
+
+---
+
+## Logs
+
+Easypanel serves service logs from its own Loki deployment and has no other log
+source: no `docker logs` route exists in the panel API. Loki and Promtail are only
+deployed when log aggregation is enabled under **Settings -> Logs**, which the panel
+gates behind a license with advanced monitoring.
+
+When aggregation is off, the panel answers log queries with an opaque
+`[BAD_REQUEST] fetch failed`. `GetLogs` prechecks `logs.getSettings` and returns
+`FailedPrecondition` with the reason instead:
+
+```text
+panel log aggregation is disabled, so Loki is not deployed and the panel has no
+log source. Enable it in the Easypanel UI under Settings -> Logs (requires a
+license with advanced monitoring), then retry GetLogs.
+```
+
+Check the current state with:
+
+```bash
+deploy-everything settings logs
+```
+
+`GetLogs` filters map straight onto the panel's Loki query: `stream`
+(`stdout`/`stderr`), `levels`, `search`, `start`, `end`, and `limit` (clamped to the
+panel's maximum of 1000). Supplying `start` switches the query to oldest-first.
+
+---
+
 ## Testing
 
 ```bash
+# Unit tests (no panel needed): route surface, version parsing, log/status mapping
+go test ./internal/... ./cmd/... -count=1
+
 # Run E2E tests (requires live Easypanel instance)
 go test -v -run "TestGRPC_" -timeout 180s
 
@@ -331,6 +454,7 @@ go test -v -run TestGRPC_AuthReject -timeout 30s
 go test -v -run TestGRPC_DeployContainerE2E -timeout 120s
 go test -v -run TestGRPC_DeployComposeE2E -timeout 120s
 go test -v -run TestGRPC_UpdateResources -timeout 60s
+go test -v -run TestGRPC_RuntimeStatusAndLogs -timeout 120s
 ```
 
 Tests create real services on the panel, verify HTTP reachability, and clean up after themselves.
@@ -382,11 +506,11 @@ One `Dockerfile`, two final stages, both distroless + static (`CGO_ENABLED=0`), 
 ```bash
 # Run the gRPC server
 docker run --rm -p 50051:50051 --env-file .env \
-  ghcr.io/igun997/deploy-everything:0.0.2
+  ghcr.io/igun997/deploy-everything:0.1.0
 
 # Run a CLI command
 docker run --rm --env-file .env \
-  ghcr.io/igun997/deploy-everything-cli:0.0.2 projects list
+  ghcr.io/igun997/deploy-everything-cli:0.1.0 projects list
 
 # Bleeding edge (current master)
 docker run --rm --env-file .env \
@@ -407,13 +531,13 @@ docker run --rm --env-file .env \
 | Git event | Image tags |
 |-----------|-----------|
 | push/merge to `master` | `dev`, `dev-<short-sha>` |
-| tag `v0.0.2` | `0.0.2`, `0.0`, `0`, `latest` |
+| tag `v0.1.0` | `0.1.0`, `0.1`, `0`, `latest` |
 | tag `v1.2.3` | `1.2.3`, `1.2`, `1`, `latest` |
 | pre-release tag `v1.2.3-rc1` | `1.2.3-rc1` only (no `latest`, no `1.2`/`1`) |
 
 So `:dev` always points at the current `master`, `:latest` always points at the newest stable release.
 
-The leading `v` is stripped from image tags: git tag `v0.0.2` produces image tag `0.0.2`. The binaries still report the full `v0.0.2` from `version`.
+The leading `v` is stripped from image tags: git tag `v0.1.0` produces image tag `0.1.0`. The binaries still report the full `v0.1.0` from `version`.
 
 ### Cutting a release
 

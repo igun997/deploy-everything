@@ -42,7 +42,7 @@ func NewPaaSServer(ep *easypanel.Client, defaultDomain, customDomain string) *Pa
 
 func (s *PaaSServer) DeployContainer(ctx context.Context, req *pb.DeployContainerRequest) (*pb.DeployContainerResponse, error) {
 	// 1. Create app service
-	err := s.ep.Call(ctx, "services.app.createService", map[string]string{
+	err := s.ep.Call(ctx, easypanel.AppRoute(easypanel.ProcCreateService), map[string]string{
 		"projectName": req.Project,
 		"serviceName": req.Service,
 	}, nil)
@@ -51,7 +51,7 @@ func (s *PaaSServer) DeployContainer(ctx context.Context, req *pb.DeployContaine
 	}
 
 	// 2. Set Docker image
-	err = s.ep.Call(ctx, "services.app.updateSourceImage", map[string]string{
+	err = s.ep.Call(ctx, easypanel.AppRoute(easypanel.ProcUpdateSourceImage), map[string]string{
 		"projectName": req.Project,
 		"serviceName": req.Service,
 		"image":       req.Image,
@@ -66,7 +66,7 @@ func (s *PaaSServer) DeployContainer(ctx context.Context, req *pb.DeployContaine
 		for k, v := range req.Env {
 			envLines = append(envLines, fmt.Sprintf("%s=%s", k, v))
 		}
-		err = s.ep.Call(ctx, "services.app.updateEnv", map[string]any{
+		err = s.ep.Call(ctx, easypanel.AppRoute(easypanel.ProcUpdateEnv), map[string]any{
 			"projectName": req.Project,
 			"serviceName": req.Service,
 			"env":         strings.Join(envLines, "\n"),
@@ -78,7 +78,7 @@ func (s *PaaSServer) DeployContainer(ctx context.Context, req *pb.DeployContaine
 
 	// 4. Set resources if provided
 	if req.Resources != nil {
-		err = s.ep.Call(ctx, "services.app.updateResources", map[string]any{
+		err = s.ep.Call(ctx, easypanel.AppRoute(easypanel.ProcUpdateResources), map[string]any{
 			"projectName": req.Project,
 			"serviceName": req.Service,
 			"resources": map[string]any{
@@ -94,7 +94,7 @@ func (s *PaaSServer) DeployContainer(ctx context.Context, req *pb.DeployContaine
 	}
 
 	// 5. Deploy
-	err = s.ep.Call(ctx, "services.app.deployService", map[string]string{
+	err = s.ep.Call(ctx, easypanel.AppRoute(easypanel.ProcDeployService), map[string]string{
 		"projectName": req.Project,
 		"serviceName": req.Service,
 	}, nil)
@@ -108,7 +108,7 @@ func (s *PaaSServer) DeployContainer(ctx context.Context, req *pb.DeployContaine
 		port = req.Port
 	}
 	defaultHost := fmt.Sprintf("%s-%s.%s", req.Project, req.Service, s.defaultDomain)
-	err = s.ep.Call(ctx, "domains.createDomain", map[string]any{
+	err = s.ep.Call(ctx, easypanel.RouteCreateDomain, map[string]any{
 		"id":                  "default",
 		"https":               true,
 		"host":                defaultHost,
@@ -133,7 +133,7 @@ func (s *PaaSServer) DeployContainer(ctx context.Context, req *pb.DeployContaine
 	customDomain := ""
 	if req.CustomDomain != "" {
 		customDomain = req.CustomDomain
-		err = s.ep.Call(ctx, "domains.createDomain", map[string]any{
+		err = s.ep.Call(ctx, easypanel.RouteCreateDomain, map[string]any{
 			"id":                  "custom",
 			"https":               true,
 			"host":                customDomain,
@@ -163,7 +163,7 @@ func (s *PaaSServer) DeployContainer(ctx context.Context, req *pb.DeployContaine
 
 	// Get deploy URL from inspect
 	var inspectResp easypanel.Response[map[string]any]
-	_ = s.ep.Call(ctx, "services.app.inspectService", map[string]string{
+	_ = s.ep.Call(ctx, easypanel.AppRoute(easypanel.ProcInspectService), map[string]string{
 		"projectName": req.Project,
 		"serviceName": req.Service,
 	}, &inspectResp)
@@ -188,7 +188,7 @@ func (s *PaaSServer) DeployCompose(ctx context.Context, req *pb.DeployComposeReq
 	}
 
 	// 1. Create compose service
-	err = s.ep.Call(ctx, "services.compose.createService", map[string]string{
+	err = s.ep.Call(ctx, easypanel.ComposeRoute(easypanel.ProcCreateService), map[string]string{
 		"projectName": req.Project,
 		"serviceName": req.Service,
 	}, nil)
@@ -202,7 +202,7 @@ func (s *PaaSServer) DeployCompose(ctx context.Context, req *pb.DeployComposeReq
 		for k, v := range req.Env {
 			envLines = append(envLines, fmt.Sprintf("%s=%s", k, v))
 		}
-		err = s.ep.Call(ctx, "services.compose.updateEnv", map[string]any{
+		err = s.ep.Call(ctx, easypanel.ComposeRoute(easypanel.ProcUpdateEnv), map[string]any{
 			"projectName": req.Project,
 			"serviceName": req.Service,
 			"env":         strings.Join(envLines, "\n"),
@@ -213,7 +213,7 @@ func (s *PaaSServer) DeployCompose(ctx context.Context, req *pb.DeployComposeReq
 	}
 
 	// 3. Set validated compose content (host ports removed, expose kept)
-	err = s.ep.Call(ctx, "services.compose.updateSourceInline", map[string]any{
+	err = s.ep.Call(ctx, easypanel.ComposeRoute(easypanel.ProcUpdateSourceInline), map[string]any{
 		"projectName": req.Project,
 		"serviceName": req.Service,
 		"composeFile": "docker-compose.yml",
@@ -224,7 +224,7 @@ func (s *PaaSServer) DeployCompose(ctx context.Context, req *pb.DeployComposeReq
 	}
 
 	// 4. Deploy
-	err = s.ep.Call(ctx, "services.compose.deployService", map[string]string{
+	err = s.ep.Call(ctx, easypanel.ComposeRoute(easypanel.ProcDeployService), map[string]string{
 		"projectName": req.Project,
 		"serviceName": req.Service,
 	}, nil)
@@ -245,7 +245,7 @@ func (s *PaaSServer) DeployCompose(ctx context.Context, req *pb.DeployComposeReq
 			host = fmt.Sprintf("%s-%s-%s.%s", req.Project, req.Service, d.ComposeService, s.defaultDomain)
 		}
 
-		err = s.ep.Call(ctx, "domains.createDomain", map[string]any{
+		err = s.ep.Call(ctx, easypanel.RouteCreateDomain, map[string]any{
 			"id":                  fmt.Sprintf("compose-%s", d.ComposeService),
 			"https":               true,
 			"host":                host,
@@ -298,19 +298,19 @@ func (s *PaaSServer) DestroyService(ctx context.Context, req *pb.DestroyServiceR
 
 	// Delete all domains first
 	var domainsResp easypanel.Response[[]map[string]any]
-	_ = s.ep.Call(ctx, "domains.listDomains", map[string]string{
+	_ = s.ep.Call(ctx, easypanel.RouteListDomains, map[string]string{
 		"projectName": req.Project,
 		"serviceName": req.Service,
 	}, &domainsResp)
 
 	for _, d := range domainsResp.JSON {
 		if id, ok := d["id"].(string); ok {
-			_ = s.ep.Call(ctx, "domains.deleteDomain", map[string]string{"id": id}, nil)
+			_ = s.ep.Call(ctx, easypanel.RouteDeleteDomain, map[string]string{"id": id}, nil)
 		}
 	}
 
 	// Destroy service
-	route := fmt.Sprintf("services.%s.destroyService", svcType)
+	route := easypanel.ServiceRoute(svcType, easypanel.ProcDestroyService)
 	err := s.ep.Call(ctx, route, map[string]string{
 		"projectName": req.Project,
 		"serviceName": req.Service,
@@ -328,7 +328,7 @@ func (s *PaaSServer) GetServiceStatus(ctx context.Context, req *pb.GetServiceSta
 		svcType = "app"
 	}
 
-	route := fmt.Sprintf("services.%s.inspectService", svcType)
+	route := easypanel.ServiceRoute(svcType, easypanel.ProcInspectService)
 	var resp easypanel.Response[map[string]any]
 	err := s.ep.Call(ctx, route, map[string]string{
 		"projectName": req.Project,
@@ -355,7 +355,7 @@ func (s *PaaSServer) GetServiceStatus(ctx context.Context, req *pb.GetServiceSta
 
 	// Get domains
 	var domainsResp easypanel.Response[[]map[string]any]
-	_ = s.ep.Call(ctx, "domains.listDomains", map[string]string{
+	_ = s.ep.Call(ctx, easypanel.RouteListDomains, map[string]string{
 		"projectName": req.Project,
 		"serviceName": req.Service,
 	}, &domainsResp)
@@ -367,7 +367,7 @@ func (s *PaaSServer) GetServiceStatus(ctx context.Context, req *pb.GetServiceSta
 		}
 	}
 
-	return &pb.GetServiceStatusResponse{
+	out := &pb.GetServiceStatusResponse{
 		Name:      name,
 		Type:      sType,
 		Enabled:   enabled,
@@ -375,7 +375,87 @@ func (s *PaaSServer) GetServiceStatus(ctx context.Context, req *pb.GetServiceSta
 		Env:       env,
 		Domains:   domains,
 		DeployUrl: deployURL,
-	}, nil
+	}
+	if !req.IncludeEnv {
+		out.Env = redactEnvValues(env)
+	}
+
+	s.attachRuntimeStatus(ctx, req.Project, req.Service, svcType, out)
+	return out, nil
+}
+
+// attachRuntimeStatus fills the runtime half of GetServiceStatus. The panel's
+// inspect routes only return stored configuration, so container state comes
+// from projects.getDockerContainers, which already filters to running
+// containers for both swarm (app) and compose services.
+func (s *PaaSServer) attachRuntimeStatus(ctx context.Context, project, service, svcType string, out *pb.GetServiceStatusResponse) {
+	if svcType == "compose" {
+		var composeResp easypanel.Response[[]string]
+		if err := s.ep.Call(ctx, easypanel.RouteComposeDockerServices, map[string]string{
+			"projectName": project,
+			"serviceName": service,
+		}, &composeResp); err == nil {
+			out.ComposeServices = composeResp.JSON
+		}
+	}
+
+	var containersResp easypanel.Response[[]dockerContainer]
+	if err := s.ep.Call(ctx, easypanel.RouteGetDockerContainers, map[string]string{
+		"service": project + "_" + service,
+	}, &containersResp); err != nil {
+		// Status stays unknown rather than failing the whole call: configuration
+		// is still useful when the container query is refused.
+		out.Status = serviceStatusUnknown
+		return
+	}
+
+	for _, c := range containersResp.JSON {
+		out.Containers = append(out.Containers, c.toProto())
+		if out.Image == "" {
+			out.Image = c.Image
+		}
+	}
+	out.RunningContainers = int32(len(out.Containers))
+	if out.RunningContainers > 0 {
+		out.Status = serviceStatusRunning
+	} else {
+		out.Status = serviceStatusStopped
+	}
+}
+
+// Service runtime states reported by GetServiceStatus.
+const (
+	serviceStatusRunning = "running"
+	serviceStatusStopped = "stopped"
+	serviceStatusUnknown = "unknown"
+)
+
+// dockerContainer is the subset of the panel's Docker container payload that
+// GetServiceStatus reports. Field names follow the Docker API casing the panel
+// passes through verbatim.
+type dockerContainer struct {
+	ID      string   `json:"Id"`
+	Names   []string `json:"Names"`
+	Image   string   `json:"Image"`
+	State   string   `json:"State"`
+	Status  string   `json:"Status"`
+	Created int64    `json:"Created"`
+}
+
+func (c dockerContainer) toProto() *pb.ContainerStatus {
+	name := ""
+	if len(c.Names) > 0 {
+		// Docker prefixes container names with a slash.
+		name = strings.TrimPrefix(c.Names[0], "/")
+	}
+	return &pb.ContainerStatus{
+		Id:      c.ID,
+		Name:    name,
+		Image:   c.Image,
+		State:   c.State,
+		Status:  c.Status,
+		Created: c.Created,
+	}
 }
 
 func (s *PaaSServer) ListServices(ctx context.Context, req *pb.ListServicesRequest) (*pb.ListServicesResponse, error) {
@@ -383,7 +463,7 @@ func (s *PaaSServer) ListServices(ctx context.Context, req *pb.ListServicesReque
 		Project  map[string]any   `json:"project"`
 		Services []map[string]any `json:"services"`
 	}]
-	err := s.ep.Call(ctx, "projects.inspectProject", map[string]string{
+	err := s.ep.Call(ctx, easypanel.RouteInspectProject, map[string]string{
 		"projectName": req.Project,
 	}, &resp)
 	if err != nil {
@@ -417,7 +497,7 @@ func (s *PaaSServer) redeployService(ctx context.Context, svcType, project, serv
 	if svcType != "app" && svcType != "compose" {
 		return nil // These service types do not expose deployService.
 	}
-	return s.ep.Call(ctx, fmt.Sprintf("services.%s.deployService", svcType), map[string]string{
+	return s.ep.Call(ctx, easypanel.ServiceRoute(svcType, easypanel.ProcDeployService), map[string]string{
 		"projectName": project,
 		"serviceName": service,
 	}, nil)
@@ -444,7 +524,7 @@ func (s *PaaSServer) AddDomain(ctx context.Context, req *pb.AddDomainRequest) (*
 		dest["composeService"] = req.ComposeService
 	}
 
-	err := s.ep.Call(ctx, "domains.createDomain", map[string]any{
+	err := s.ep.Call(ctx, easypanel.RouteCreateDomain, map[string]any{
 		"id":                  req.Host,
 		"https":               req.Https,
 		"host":                req.Host,
@@ -469,7 +549,7 @@ func (s *PaaSServer) AddDomain(ctx context.Context, req *pb.AddDomainRequest) (*
 
 	// Get actual ID from list
 	var domainsResp easypanel.Response[[]map[string]any]
-	_ = s.ep.Call(ctx, "domains.listDomains", map[string]string{
+	_ = s.ep.Call(ctx, easypanel.RouteListDomains, map[string]string{
 		"projectName": req.Project,
 		"serviceName": req.Service,
 	}, &domainsResp)
@@ -493,7 +573,7 @@ func (s *PaaSServer) RemoveDomain(ctx context.Context, req *pb.RemoveDomainReque
 	// legacy domain_id-only clients working and prevents stale caller-supplied
 	// type/project data from redeploying the wrong service.
 	var all easypanel.Response[[]map[string]any]
-	if err := s.ep.Call(ctx, "domains.listDomains", map[string]string{}, &all); err != nil {
+	if err := s.ep.Call(ctx, easypanel.RouteListDomains, map[string]string{}, &all); err != nil {
 		return nil, fmt.Errorf("resolve domain target: %w", err)
 	}
 	project, service, svcType, found, err := resolveDomainTarget(
@@ -507,7 +587,7 @@ func (s *PaaSServer) RemoveDomain(ctx context.Context, req *pb.RemoveDomainReque
 	// success. Skip deletion and retry only the deployment, making the RPC
 	// idempotent when caller supplies target context.
 	if found {
-		if err := s.ep.Call(ctx, "domains.deleteDomain", map[string]string{"id": req.DomainId}, nil); err != nil {
+		if err := s.ep.Call(ctx, easypanel.RouteDeleteDomain, map[string]string{"id": req.DomainId}, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -584,7 +664,7 @@ func domainTarget(domains []map[string]any, domainID string) (project, service, 
 
 func (s *PaaSServer) ListDomains(ctx context.Context, req *pb.ListDomainsRequest) (*pb.ListDomainsResponse, error) {
 	var resp easypanel.Response[[]map[string]any]
-	err := s.ep.Call(ctx, "domains.listDomains", map[string]string{
+	err := s.ep.Call(ctx, easypanel.RouteListDomains, map[string]string{
 		"projectName": req.Project,
 		"serviceName": req.Service,
 	}, &resp)
@@ -632,7 +712,7 @@ func (s *PaaSServer) UpdateEnv(ctx context.Context, req *pb.UpdateEnvRequest) (*
 		envLines = append(envLines, fmt.Sprintf("%s=%s", k, v))
 	}
 
-	route := fmt.Sprintf("services.%s.updateEnv", svcType)
+	route := easypanel.ServiceRoute(svcType, easypanel.ProcUpdateEnv)
 	err := s.ep.Call(ctx, route, map[string]any{
 		"projectName": req.Project,
 		"serviceName": req.Service,
@@ -653,7 +733,7 @@ func (s *PaaSServer) RestartService(ctx context.Context, req *pb.RestartServiceR
 	if svcType == "" {
 		svcType = "app"
 	}
-	route := fmt.Sprintf("services.%s.restartService", svcType)
+	route := easypanel.ServiceRoute(svcType, easypanel.ProcRestartService)
 	err := s.ep.Call(ctx, route, map[string]string{
 		"projectName": req.Project,
 		"serviceName": req.Service,
@@ -669,7 +749,7 @@ func (s *PaaSServer) StopService(ctx context.Context, req *pb.StopServiceRequest
 	if svcType == "" {
 		svcType = "app"
 	}
-	route := fmt.Sprintf("services.%s.stopService", svcType)
+	route := easypanel.ServiceRoute(svcType, easypanel.ProcStopService)
 	err := s.ep.Call(ctx, route, map[string]string{
 		"projectName": req.Project,
 		"serviceName": req.Service,
@@ -685,7 +765,7 @@ func (s *PaaSServer) StartService(ctx context.Context, req *pb.StartServiceReque
 	if svcType == "" {
 		svcType = "app"
 	}
-	route := fmt.Sprintf("services.%s.startService", svcType)
+	route := easypanel.ServiceRoute(svcType, easypanel.ProcStartService)
 	err := s.ep.Call(ctx, route, map[string]string{
 		"projectName": req.Project,
 		"serviceName": req.Service,
@@ -706,18 +786,51 @@ func (s *PaaSServer) GetLogs(ctx context.Context, req *pb.GetLogsRequest) (*pb.G
 	if limit <= 0 {
 		limit = defaultLogLimit
 	}
+	if limit > maxLogLimit {
+		limit = maxLogLimit
+	}
+
+	if req.Stream != "" && !validLogStreams[req.Stream] {
+		return nil, status.Errorf(codes.InvalidArgument,
+			"stream must be stdout or stderr, got %q", req.Stream)
+	}
+
+	// The panel serves logs only from its Loki deployment, which exists solely
+	// when log aggregation is enabled. Checking first turns the panel's opaque
+	// "fetch failed" into an actionable error.
+	if settings, err := s.ep.LogAggregation(ctx); err == nil && (settings == nil || !settings.Enabled) {
+		// Drop the cached result so enabling aggregation in the panel takes effect
+		// on the next call rather than after the cache TTL.
+		s.ep.InvalidateLogAggregation()
+		return nil, status.Error(codes.FailedPrecondition, logAggregationDisabledMsg)
+	}
 
 	input := map[string]any{
 		"projectName": req.Project,
 		"serviceName": req.Service,
 		"limit":       limit,
 	}
+	if req.Stream != "" {
+		input["stream"] = req.Stream
+	}
+	if len(req.Levels) > 0 {
+		input["levels"] = req.Levels
+	}
+	if req.Search != "" {
+		input["search"] = req.Search
+	}
+	if req.Start != "" {
+		input["start"] = req.Start
+	}
+	if req.End != "" {
+		input["end"] = req.End
+	}
 
 	// Compose stacks are served by a dedicated route; the app route only knows
 	// about single-container services.
-	route := "logs.queryServiceLogs"
+	route := easypanel.RouteQueryServiceLogs
 	if svcType == "compose" {
-		route = "logs.queryComposeServiceLogs"
+		route = easypanel.RouteQueryComposeLogs
 		if req.ComposeService != "" {
 			input["composeInternalService"] = req.ComposeService
 		}
@@ -725,6 +838,10 @@ func (s *PaaSServer) GetLogs(ctx context.Context, req *pb.GetLogsRequest) (*pb.G
 
 	var resp easypanel.Response[lokiLogs]
 	if err := s.ep.Call(ctx, route, input, &resp); err != nil {
+		if easypanel.IsLogStoreUnreachable(err) {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"panel could not reach its log store: %v. %s", err, logStoreUnreachableHint)
+		}
 		return nil, fmt.Errorf("query logs: %w", err)
 	}
 
@@ -734,6 +851,15 @@ func (s *PaaSServer) GetLogs(ctx context.Context, req *pb.GetLogsRequest) (*pb.G
 		Entries: entries,
 	}, nil
 }
+
+// logAggregationDisabledMsg explains the only supported way to make GetLogs
+// work: the panel has no log source other than its own Loki service.
+const logAggregationDisabledMsg = "panel log aggregation is disabled, so Loki is not deployed and the panel has no log source. " +
+	"Enable it in the Easypanel UI under Settings -> Logs (requires a license with advanced monitoring), " +
+	"then retry GetLogs."
+
+const logStoreUnreachableHint = "Log aggregation is enabled but easypanel-loki is not answering; " +
+	"check the easypanel-loki and easypanel-promtail services on the host."
 
 func (s *PaaSServer) ScaleService(ctx context.Context, req *pb.ScaleServiceRequest) (*pb.ScaleServiceResponse, error) {
 	svcType := req.ServiceType
@@ -748,7 +874,7 @@ func (s *PaaSServer) ScaleService(ctx context.Context, req *pb.ScaleServiceReque
 		return nil, fmt.Errorf("inspect deploy config: %w", err)
 	}
 	deploy["replicas"] = req.Replicas
-	err = s.ep.Call(ctx, "services.app.updateDeploy", map[string]any{
+	err = s.ep.Call(ctx, easypanel.AppRoute(easypanel.ProcUpdateDeploy), map[string]any{
 		"projectName": req.Project,
 		"serviceName": req.Service,
 		"deploy":      deploy,
@@ -774,7 +900,7 @@ func (s *PaaSServer) UpdateResources(ctx context.Context, req *pb.UpdateResource
 	if req.Resources == nil {
 		return nil, status.Error(codes.InvalidArgument, "resources are required")
 	}
-	route := fmt.Sprintf("services.%s.updateResources", svcType)
+	route := easypanel.ServiceRoute(svcType, easypanel.ProcUpdateResources)
 	err := s.ep.Call(ctx, route, map[string]any{
 		"projectName": req.Project,
 		"serviceName": req.Service,
@@ -816,7 +942,7 @@ func (s *PaaSServer) UpdateDeploy(ctx context.Context, req *pb.UpdateDeployReque
 		deploy["command"] = nil
 	}
 
-	err = s.ep.Call(ctx, "services.app.updateDeploy", map[string]any{
+	err = s.ep.Call(ctx, easypanel.AppRoute(easypanel.ProcUpdateDeploy), map[string]any{
 		"projectName": req.Project,
 		"serviceName": req.Service,
 		"deploy":      deploy,
@@ -835,7 +961,7 @@ func (s *PaaSServer) UpdateDeploy(ctx context.Context, req *pb.UpdateDeployReque
 // command, capabilities, sysctls and other settings.
 func (s *PaaSServer) currentAppDeploy(ctx context.Context, project, service string) (map[string]any, error) {
 	var inspect easypanel.Response[map[string]any]
-	if err := s.ep.Call(ctx, "services.app.inspectService", map[string]string{
+	if err := s.ep.Call(ctx, easypanel.AppRoute(easypanel.ProcInspectService), map[string]string{
 		"projectName": project,
 		"serviceName": service,
 	}, &inspect); err != nil {

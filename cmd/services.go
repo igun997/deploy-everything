@@ -581,6 +581,13 @@ var servicesLogsCmd = &cobra.Command{
 		svcType, _ := cmd.Flags().GetString("type")
 		composeService, _ := cmd.Flags().GetString("compose-service")
 		limit, _ := cmd.Flags().GetInt("limit")
+		if limit <= 0 {
+			limit = 200
+		}
+		// The panel caps the log limit at 1000 with a validation error.
+		if limit > 1000 {
+			limit = 1000
+		}
 
 		input := map[string]any{
 			"projectName": args[0],
@@ -598,13 +605,29 @@ var servicesLogsCmd = &cobra.Command{
 
 		var resp TRPCResponse[logQueryResult]
 		if err := c.call(context.Background(), route, input, &resp); err != nil {
-			return err
+			return annotateLogError(err)
 		}
 		for _, line := range flattenLogLines(resp.JSON) {
 			fmt.Println(line)
 		}
 		return nil
 	},
+}
+
+// annotateLogError explains the panel's opaque log failures. The panel serves
+// logs only from its own Loki deployment, so a failed internal fetch means log
+// aggregation is off or easypanel-loki is down.
+func annotateLogError(err error) error {
+	msg := strings.ToLower(err.Error())
+	for _, marker := range []string{"fetch failed", "loki http", "loki query", "econnrefused", "enotfound"} {
+		if strings.Contains(msg, marker) {
+			return fmt.Errorf("%w\n\nThe panel could not reach its log store. "+
+				"Logs come from Easypanel's own Loki service, which only exists when log "+
+				"aggregation is enabled (Settings -> Logs, requires a license with advanced "+
+				"monitoring). Check with: deploy-everything settings logs", err)
+		}
+	}
+	return err
 }
 
 // logQueryResult mirrors the panel's log store response: label-grouped streams

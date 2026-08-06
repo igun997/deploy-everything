@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ type Client struct {
 	baseURL    string
 	token      string
 	httpClient *http.Client
+	versionState
 }
 
 // defaultTimeout covers the panel's synchronous deploy calls. deployService
@@ -74,6 +76,34 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("[%s] %s (%s)", e.Code, e.Message, strings.Join(fields, ", "))
 	}
 	return fmt.Sprintf("[%s] %s", e.Code, e.Message)
+}
+
+// logStoreFailureMarkers are the messages the panel surfaces when its own
+// fetch to Loki fails. The panel wraps them all as BAD_REQUEST, so the message
+// is the only signal.
+var logStoreFailureMarkers = []string{
+	"fetch failed", // undici could not connect or resolve easypanel-loki
+	"loki http",    // Loki answered with a non-2xx status
+	"loki query",   // Loki answered with status != success
+	"econnrefused", // surfaced by some Node builds
+	"enotfound",    // DNS failure for the Loki service name
+	"eai_again",    // transient DNS failure
+}
+
+// IsLogStoreUnreachable reports whether err describes the panel failing to
+// reach its Loki log store rather than a bad request from this client.
+func IsLogStoreUnreachable(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	msg := strings.ToLower(apiErr.Message)
+	for _, marker := range logStoreFailureMarkers {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // trpcErrorEnvelope is how the panel reports errors: nested under "json", with

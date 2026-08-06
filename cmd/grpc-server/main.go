@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/igun997/deploy-everything/internal/auth"
 	"github.com/igun997/deploy-everything/internal/easypanel"
@@ -36,6 +39,13 @@ func main() {
 	// Easypanel client
 	ep := easypanel.NewClient(endpoint, token)
 
+	// Probe the panel version so route drift shows up at boot instead of on the
+	// first failing RPC. Never fatal: a slow or briefly unreachable panel should
+	// not stop the server from serving.
+	if !envBool("EASYPANEL_SKIP_VERSION_CHECK") {
+		reportPanelVersion(ep, endpoint)
+	}
+
 	// Auth tokens
 	tokens := strings.Split(grpcTokens, ",")
 	for i := range tokens {
@@ -65,6 +75,39 @@ func main() {
 	fmt.Printf("gRPC PaaS server listening on :%s\n", grpcPort)
 	if err := grpcServer.Serve(lis); err != nil {
 		log.Fatalf("serve: %v", err)
+	}
+}
+
+// envBool reads a boolean switch. Anything Go's parser rejects (including an
+// unset value) counts as false, so EASYPANEL_SKIP_VERSION_CHECK=0 keeps the
+// probe enabled.
+func envBool(key string) bool {
+	v, err := strconv.ParseBool(os.Getenv(key))
+	return err == nil && v
+}
+
+// reportPanelVersion logs the panel version and whether it falls inside the
+// verified support window. Set EASYPANEL_SKIP_VERSION_CHECK to skip the probe.
+func reportPanelVersion(ep *easypanel.Client, endpoint string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	ver, err := ep.PanelVersion(ctx)
+	if err != nil {
+		log.Printf("warning: could not read Easypanel version from %s: %v", endpoint, err)
+		return
+	}
+
+	tooOld, untested := easypanel.SupportRange(ver)
+	switch {
+	case tooOld:
+		log.Printf("warning: Easypanel %s is older than the supported minimum %s; routes may be missing",
+			ver, easypanel.MinSupportedVersion)
+	case untested:
+		log.Printf("warning: Easypanel %s is newer than the newest tested release %s; run scripts/panel-surface.sh to refresh the pinned route surface",
+			ver, easypanel.MaxTestedVersion)
+	default:
+		log.Printf("Easypanel %s (supported range %s..%s)", ver, easypanel.MinSupportedVersion, easypanel.MaxTestedVersion)
 	}
 }
 

@@ -5,7 +5,10 @@ This guide covers deploying the `deploy-everything` gRPC server and using both i
 - **gRPC API** — deploy prebuilt container images or complete Compose stacks.
 - **CLI** — deploy images, inline Dockerfiles, Git/GitHub sources, and Compose sources.
 
-Examples use release `0.0.2`.
+Examples use release `0.1.0`.
+
+Supported Easypanel versions: `2.32.0` .. `2.33.1`. Check what you are pointed at with
+`deploy-everything settings panel-version`.
 
 ## 1. Prerequisites
 
@@ -27,6 +30,8 @@ cp .env.example .env
 EASYPANEL_ENDPOINT=https://panel.example.com
 EASYPANEL_API_KEY=replace-with-panel-api-key
 EASYPANEL_HTTP_TIMEOUT=5m
+# Optional: skip the startup panel version / support-range probe.
+# EASYPANEL_SKIP_VERSION_CHECK=1
 
 GRPC_PORT=50051
 GRPC_AUTH_TOKENS=replace-with-long-random-client-token
@@ -56,21 +61,21 @@ The gRPC deployment RPCs create services inside projects; they do not create pro
 ### Docker
 
 ```bash
-docker pull ghcr.io/igun997/deploy-everything:0.0.2
+docker pull ghcr.io/igun997/deploy-everything:0.1.0
 
 docker run -d \
   --name deploy-everything \
   --restart unless-stopped \
   -p 50051:50051 \
   --env-file .env \
-  ghcr.io/igun997/deploy-everything:0.0.2
+  ghcr.io/igun997/deploy-everything:0.1.0
 ```
 
 Verify:
 
 ```bash
 docker logs deploy-everything
-docker run --rm ghcr.io/igun997/deploy-everything:0.0.2 version
+docker run --rm ghcr.io/igun997/deploy-everything:0.1.0 version
 ```
 
 ### Docker Compose
@@ -79,7 +84,7 @@ docker run --rm ghcr.io/igun997/deploy-everything:0.0.2 version
 # compose.grpc-server.yml
 services:
   deploy-everything:
-    image: ghcr.io/igun997/deploy-everything:0.0.2
+    image: ghcr.io/igun997/deploy-everything:0.1.0
     restart: unless-stopped
     ports:
       - "50051:50051"
@@ -326,6 +331,31 @@ cat <<'JSON' | paas_call ListServices
 JSON
 ```
 
+`GetServiceStatus` returns stored configuration plus live runtime state:
+
+| Field | Meaning |
+|-------|---------|
+| `status` | `running`, `stopped`, or `unknown` when the panel refuses the container query |
+| `runningContainers` | Count of running containers backing the service |
+| `containers[]` | `id`, `name`, `image`, `state`, `status` ("Up 2 hours"), `created` |
+| `composeServices[]` | Internal compose service names (compose only) |
+| `env` | Keys with `<redacted>` values unless the request sets `includeEnv` |
+
+The panel lists only running containers, so an empty `containers` list means the
+service is stopped. Compose services carry no configured image, so `image` falls
+back to the running container's image.
+
+#### Reading env values
+
+Env holds secrets and every `GRPC_AUTH_TOKENS` entry can read every project, so
+values are redacted by default. Ask for them explicitly:
+
+```bash
+cat <<'JSON' | paas_call GetServiceStatus
+{"project":"demo","service":"api","serviceType":"app","includeEnv":true}
+JSON
+```
+
 ### Environment
 
 `UpdateEnv` replaces the saved env content and automatically deploys app/compose services.
@@ -429,7 +459,41 @@ cat <<'JSON' | paas_call GetLogs
 JSON
 ```
 
-Response includes flat `logs` text and structured `entries` (`timestamp`, `line`, `level`, `stream`). Easypanel's logging backend must be enabled; otherwise panel can return `fetch failed`.
+Response includes flat `logs` text and structured `entries` (`timestamp`, `line`, `level`, `stream`).
+
+Optional filters map onto the panel's Loki query:
+
+| Field | Meaning |
+|-------|---------|
+| `limit` | Max lines, default 200, clamped to the panel maximum of 1000 |
+| `stream` | `stdout` or `stderr` |
+| `levels` | Keep only these detected levels, e.g. `["warn","error"]` |
+| `search` | Case-insensitive substring filter applied by the log store |
+| `start` / `end` | Window bounds (unix nanoseconds or RFC3339). `start` switches to oldest-first |
+
+```bash
+cat <<'JSON' | paas_call GetLogs
+{
+  "project": "demo",
+  "service": "api",
+  "serviceType": "app",
+  "stream": "stderr",
+  "levels": ["error"],
+  "search": "timeout",
+  "limit": 100
+}
+JSON
+```
+
+**Logs require panel log aggregation.** Easypanel serves logs only from its own
+Loki service and exposes no other log source. Loki and Promtail are deployed only
+when log aggregation is enabled under **Settings -> Logs**, which the panel gates
+behind a license with advanced monitoring. Without it, `GetLogs` returns
+`FailedPrecondition` explaining exactly that. Check the current state with:
+
+```bash
+$CLI settings logs
+```
 
 ### Scale and deploy settings
 
@@ -506,14 +570,14 @@ Use the release binary:
 
 ```bash
 # Download archive from:
-# https://github.com/igun997/deploy-everything/releases/tag/v0.0.2
+# https://github.com/igun997/deploy-everything/releases/tag/v0.1.0
 ```
 
 Or run the CLI image:
 
 ```bash
 docker run --rm --env-file .env \
-  ghcr.io/igun997/deploy-everything-cli:0.0.2 version
+  ghcr.io/igun997/deploy-everything-cli:0.1.0 version
 ```
 
 For local commands:
@@ -528,7 +592,7 @@ Examples below use `$CLI`. If using Docker for every command, replace `$CLI` wit
 
 ```bash
 docker run --rm --env-file .env \
-  ghcr.io/igun997/deploy-everything-cli:0.0.2
+  ghcr.io/igun997/deploy-everything-cli:0.1.0
 ```
 
 ## 9. CLI: normal app deployment cases
@@ -776,7 +840,35 @@ Large Compose pulls/builds can take several minutes.
 
 ### Logs return `fetch failed`
 
-Enable/configure Easypanel's logging backend. `logs.getSettings` returning null indicates panel log storage is not configured.
+The panel could not reach its Loki service. Logs come from Easypanel's own log
+aggregation stack (`easypanel-loki` + `easypanel-promtail`), which is only deployed
+when log aggregation is enabled under **Settings -> Logs** (requires a license with
+advanced monitoring). There is no `docker logs` fallback in the panel API.
+
+```bash
+$CLI settings logs
+# log aggregation: not configured (Loki is not deployed, so service logs are unavailable)
+```
+
+The gRPC `GetLogs` prechecks this and returns `FailedPrecondition` with the reason
+instead of the panel's raw `fetch failed`.
+
+### Panel route missing or unexpected `NOT_FOUND`
+
+Check the panel version against the supported window:
+
+```bash
+$CLI settings panel-version
+# Easypanel 2.33.0 (supported 2.32.0..2.33.1)
+```
+
+After a panel upgrade past the tested maximum, re-pin the route surface and run the
+compatibility test:
+
+```bash
+scripts/panel-surface.sh 2.32.0 2.32.2 2.33.0 <new-version>
+go test ./internal/easypanel/ -run TestRequiredRoutes -v
+```
 
 ### gRPC `Unauthenticated`
 
@@ -791,5 +883,8 @@ Send exact token configured in `GRPC_AUTH_TOKENS`:
 ```bash
 ./deploy-everything version
 ./grpc-server version
-docker run --rm ghcr.io/igun997/deploy-everything-cli:0.0.2 version
+docker run --rm ghcr.io/igun997/deploy-everything-cli:0.1.0 version
+
+# Easypanel version + supported range
+./deploy-everything settings panel-version
 ```
