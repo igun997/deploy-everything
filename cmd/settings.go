@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/igun997/deploy-everything/internal/easypanel"
 	"github.com/spf13/cobra"
 )
 
@@ -33,6 +34,57 @@ func init() {
 	settingsCmd.AddCommand(settingsSetLECmd)
 	settingsCmd.AddCommand(settingsRestartCmd)
 	settingsCmd.AddCommand(settingsChangeCredsCmd)
+	settingsCmd.AddCommand(settingsLogsCmd)
+	settingsCmd.AddCommand(settingsVersionCmd)
+}
+
+// logAggregationSettings mirrors the panel's `settings.logs` record. The panel
+// returns null when log aggregation was never configured.
+type logAggregationSettings struct {
+	Enabled        bool   `json:"enabled"`
+	RetentionType  string `json:"retentionType"`
+	RetentionValue int    `json:"retentionValue"`
+}
+
+var settingsLogsCmd = &cobra.Command{
+	Use:   "logs",
+	Short: "Show log aggregation status (services logs needs it enabled)",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		c := newPanelClient()
+		var resp TRPCResponse[*logAggregationSettings]
+		if err := c.call(context.Background(), "/api/trpc/logs.getSettings", nil, &resp); err != nil {
+			return err
+		}
+		if resp.JSON == nil {
+			fmt.Println("log aggregation: not configured (Loki is not deployed, so service logs are unavailable)")
+			return nil
+		}
+		fmt.Printf("log aggregation: enabled=%v retention=%d %s\n",
+			resp.JSON.Enabled, resp.JSON.RetentionValue, resp.JSON.RetentionType)
+		return nil
+	},
+}
+
+var settingsVersionCmd = &cobra.Command{
+	Use:   "panel-version",
+	Short: "Show the Easypanel version this CLI is talking to",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ep := easypanel.NewClient(getEndpoint(), getAPIKey())
+		ver, err := ep.PanelVersion(context.Background())
+		if err != nil {
+			return err
+		}
+		tooOld, untested := easypanel.SupportRange(ver)
+		fmt.Printf("Easypanel %s (supported %s..%s)\n", ver,
+			easypanel.MinSupportedVersion, easypanel.MaxTestedVersion)
+		if tooOld {
+			fmt.Println("warning: older than the supported minimum, some routes may be missing")
+		}
+		if untested {
+			fmt.Println("warning: newer than the newest tested release")
+		}
+		return nil
+	},
 }
 
 var settingsIPCmd = &cobra.Command{
