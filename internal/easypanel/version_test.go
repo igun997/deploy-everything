@@ -109,3 +109,21 @@ func TestIsLogStoreUnreachable(t *testing.T) {
 		t.Error("plain errors must not be classified as panel log store failures")
 	}
 }
+
+func TestIsNotFound(t *testing.T) {
+	// The panel answers NOT_FOUND for a missing service and for one whose type
+	// does not match the route namespace.
+	if !IsNotFound(error(&APIError{Code: "NOT_FOUND", Status: 404, Message: "Service not found."})) {
+		t.Error("want NOT_FOUND classified as not found")
+	}
+	// Status alone is enough: some proxies drop the code.
+	if !IsNotFound(error(&APIError{Status: 404, Message: "Service not found."})) {
+		t.Error("want status 404 classified as not found")
+	}
+	if IsNotFound(error(&APIError{Code: "BAD_REQUEST", Status: 400, Message: "Service already exists."})) {
+		t.Error("did not expect BAD_REQUEST classified as not found")
+	}
+	if IsNotFound(errors.New("Service not found.")) {
+		t.Error("plain errors must not be classified as panel NOT_FOUND")
+	}
+}

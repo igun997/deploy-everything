@@ -240,6 +240,48 @@ Without `customDomain`, generated host format is:
 {project}-{service}-{composeService}.{DEFAULT_DOMAIN}
 ```
 
+### Update an existing Compose stack
+
+`DeployCompose` creates. It calls the panel's `createService` first, so a second call
+for the same service fails:
+
+```text
+create compose: [BAD_REQUEST] Service already exists.
+```
+
+Use `UpdateComposeSource` to replace the content of a stack that is already running:
+
+```bash
+jq -n --rawfile compose docker-compose.yml '{
+  project: "demo",
+  service: "whoami-stack",
+  composeContent: $compose
+}' > /tmp/update-compose.json
+
+paas_call UpdateComposeSource < /tmp/update-compose.json
+```
+
+```json
+{
+  "deployed": true,
+  "status": "deploying"
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `composeContent` | Full replacement. Not merged with the stored content |
+| `skipDeploy` | Store the content without redeploying, to batch several edits |
+| `deployed` | `false` when `skipDeploy` was set |
+
+The Compose rules above still apply: invalid YAML and `network_mode: host` are
+rejected, host `ports:` are stripped, `expose:` survives. A service that does not
+exist, or exists under a different type, returns `NotFound`.
+
+Domains are not touched by this RPC. Use `AddDomain` / `RemoveDomain` for routing
+changes, and note that adding a domain to a Compose stack needs a redeploy to take
+effect.
+
 ### Multi-service WordPress + MySQL + Adminer
 
 ```yaml
@@ -687,7 +729,7 @@ services:
 
 ```bash
 $CLI services create demo stack compose
-$CLI services set-source-inline demo stack docker-compose.yml "$(cat docker-compose.yml)"
+$CLI services set-source-inline demo stack "$(cat docker-compose.yml)"
 $CLI domains create demo stack stack.example.com \
   --type compose \
   --compose-service web \
@@ -696,6 +738,10 @@ $CLI domains create demo stack stack.example.com \
 ```
 
 Both source and domain commands automatically redeploy. Direct CLI Compose source is sent to Easypanel as written, so use `expose` rather than host `ports`.
+
+Re-running `set-source-inline` on the same service replaces the stored content, so
+this is also the update path. The gRPC equivalent is
+[`UpdateComposeSource`](#update-an-existing-compose-stack).
 
 ### Compose from Git
 

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -56,9 +57,13 @@ func (p *fakePanel) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(resp, "!") {
-		// "!<status> <body>" returns an error response.
+		// "!<status> <body>" returns an error response with that HTTP status.
 		parts := strings.SplitN(strings.TrimPrefix(resp, "!"), " ", 2)
-		w.WriteHeader(http.StatusBadRequest)
+		code, err := strconv.Atoi(parts[0])
+		if err != nil {
+			code = http.StatusBadRequest
+		}
+		w.WriteHeader(code)
 		if len(parts) == 2 {
 			_, _ = w.Write([]byte(parts[1]))
 		}

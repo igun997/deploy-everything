@@ -106,6 +106,17 @@ func IsLogStoreUnreachable(err error) bool {
 	return false
 }
 
+// IsNotFound reports whether err is the panel's NOT_FOUND. The panel returns it
+// both for a missing service and for a service of a different type than the
+// route's namespace, since each type only inspects its own services.
+func IsNotFound(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	return apiErr.Code == "NOT_FOUND" || apiErr.Status == 404
+}
+
 // trpcErrorEnvelope is how the panel reports errors: nested under "json", with
 // zod field errors under data.zodErrors.
 type trpcErrorEnvelope struct {

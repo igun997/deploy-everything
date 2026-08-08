@@ -3,6 +3,28 @@
 All notable changes to this project are documented here. Versions follow the
 `vMAJOR.MINOR.PATCH` git tags that drive the release pipeline.
 
+## Unreleased
+
+### Features
+
+- New RPC `UpdateComposeSource` replaces the compose content of an existing
+  compose service and redeploys it. `DeployCompose` calls the panel's
+  `createService` first, so it fails with `Service already exists.` on a service
+  that is already there, leaving no way to update a live stack over gRPC. The new
+  RPC runs the same gate as `DeployCompose` (invalid YAML and `network_mode: host`
+  rejected, host `ports:` stripped, `expose:` kept), maps a missing or
+  wrong-typed service to `NotFound`, and accepts `skip_deploy` to store content
+  without deploying so several edits can be batched into one deploy.
+
+### Fixes
+
+- Stop sending `composeFile` to `services.compose.updateSourceInline`. The panel's
+  schema accepts only `projectName`, `serviceName` and `content`, and silently
+  dropped the extra field. Affected `DeployCompose` and the CLI.
+- `services set-source-inline` now takes 3 arguments
+  (`[project] [service] [compose-content]`). The old 4-argument form is still
+  accepted and warns that the `compose-file` argument is ignored.
+
 ## v0.1.0
 
 Supported Easypanel versions: **2.32.0 .. 2.33.1**, both bounds backed by pinned
