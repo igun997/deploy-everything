@@ -648,6 +648,10 @@ func TestGRPC_UpdateComposeSourceE2E(t *testing.T) {
 	if resp.Deployed || resp.Status != "stored" {
 		t.Errorf("want deployed=false status=stored, got %v/%q", resp.Deployed, resp.Status)
 	}
+	stored = composeSource(t, project, service)
+	if !strings.Contains(stored, "nginx:alpine") || strings.Contains(stored, "httpd:alpine") {
+		t.Errorf("skipDeploy did not persist the replacement source: %q", stored)
+	}
 	t.Log("  ✓ stored without deploy")
 }
 
