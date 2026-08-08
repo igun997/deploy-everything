@@ -5,7 +5,7 @@ This guide covers deploying the `deploy-everything` gRPC server and using both i
 - **gRPC API** — deploy prebuilt container images or complete Compose stacks.
 - **CLI** — deploy images, inline Dockerfiles, Git/GitHub sources, and Compose sources.
 
-Examples use release `0.1.0`.
+Examples use release `0.2.0`.
 
 Supported Easypanel versions: `2.32.0` .. `2.33.1`. Check what you are pointed at with
 `deploy-everything settings panel-version`.
@@ -61,21 +61,21 @@ The gRPC deployment RPCs create services inside projects; they do not create pro
 ### Docker
 
 ```bash
-docker pull ghcr.io/igun997/deploy-everything:0.1.0
+docker pull ghcr.io/igun997/deploy-everything:0.2.0
 
 docker run -d \
   --name deploy-everything \
   --restart unless-stopped \
   -p 50051:50051 \
   --env-file .env \
-  ghcr.io/igun997/deploy-everything:0.1.0
+  ghcr.io/igun997/deploy-everything:0.2.0
 ```
 
 Verify:
 
 ```bash
 docker logs deploy-everything
-docker run --rm ghcr.io/igun997/deploy-everything:0.1.0 version
+docker run --rm ghcr.io/igun997/deploy-everything:0.2.0 version
 ```
 
 ### Docker Compose
@@ -84,7 +84,7 @@ docker run --rm ghcr.io/igun997/deploy-everything:0.1.0 version
 # compose.grpc-server.yml
 services:
   deploy-everything:
-    image: ghcr.io/igun997/deploy-everything:0.1.0
+    image: ghcr.io/igun997/deploy-everything:0.2.0
     restart: unless-stopped
     ports:
       - "50051:50051"
@@ -612,14 +612,14 @@ Use the release binary:
 
 ```bash
 # Download archive from:
-# https://github.com/igun997/deploy-everything/releases/tag/v0.1.0
+# https://github.com/igun997/deploy-everything/releases/tag/v0.2.0
 ```
 
 Or run the CLI image:
 
 ```bash
 docker run --rm --env-file .env \
-  ghcr.io/igun997/deploy-everything-cli:0.1.0 version
+  ghcr.io/igun997/deploy-everything-cli:0.2.0 version
 ```
 
 For local commands:
@@ -634,7 +634,7 @@ Examples below use `$CLI`. If using Docker for every command, replace `$CLI` wit
 
 ```bash
 docker run --rm --env-file .env \
-  ghcr.io/igun997/deploy-everything-cli:0.1.0
+  ghcr.io/igun997/deploy-everything-cli:0.2.0
 ```
 
 ## 9. CLI: normal app deployment cases
@@ -929,7 +929,7 @@ Send exact token configured in `GRPC_AUTH_TOKENS`:
 ```bash
 ./deploy-everything version
 ./grpc-server version
-docker run --rm ghcr.io/igun997/deploy-everything-cli:0.1.0 version
+docker run --rm ghcr.io/igun997/deploy-everything-cli:0.2.0 version
 
 # Easypanel version + supported range
 ./deploy-everything settings panel-version

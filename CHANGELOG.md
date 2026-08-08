@@ -3,7 +3,9 @@
 All notable changes to this project are documented here. Versions follow the
 `vMAJOR.MINOR.PATCH` git tags that drive the release pipeline.
 
-## Unreleased
+## v0.2.0
+
+Supported Easypanel versions: **2.32.0 .. 2.33.1**, unchanged from v0.1.0.
 
 ### Features
 
@@ -24,6 +26,15 @@ All notable changes to this project are documented here. Versions follow the
 - `services set-source-inline` now takes 3 arguments
   (`[project] [service] [compose-content]`). The old 4-argument form is still
   accepted and warns that the `compose-file` argument is ignored.
+
+### Internal
+
+- `easypanel.IsNotFound` classifies the panel's `NOT_FOUND`, which it returns both
+  for a missing service and for one whose type does not match the route namespace.
+- Unit tests cover the new RPC's field payload, sanitizing, `skip_deploy`,
+  `NotFound` mapping, input validation and deploy failures. New live test
+  `TestGRPC_UpdateComposeSourceE2E` also asserts that `DeployCompose` still
+  refuses an existing service, which is the gap this RPC fills.
 
 ## v0.1.0
 
