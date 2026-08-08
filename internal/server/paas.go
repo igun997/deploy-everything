@@ -216,7 +216,6 @@ func (s *PaaSServer) DeployCompose(ctx context.Context, req *pb.DeployComposeReq
 	err = s.ep.Call(ctx, easypanel.ComposeRoute(easypanel.ProcUpdateSourceInline), map[string]any{
 		"projectName": req.Project,
 		"serviceName": req.Service,
-		"composeFile": "docker-compose.yml",
 		"content":     content,
 	}, nil)
 	if err != nil {
@@ -288,6 +287,53 @@ func (s *PaaSServer) DeployCompose(ctx context.Context, req *pb.DeployComposeReq
 		Domains:   domainMappings,
 		Status:    "deploying",
 	}, nil
+}
+
+// UpdateComposeSource replaces the compose content of a service that already
+// exists. DeployCompose cannot do this: it calls createService first, which the
+// panel rejects with "Service already exists." before any content is written.
+func (s *PaaSServer) UpdateComposeSource(ctx context.Context, req *pb.UpdateComposeSourceRequest) (*pb.UpdateComposeSourceResponse, error) {
+	if req.Project == "" || req.Service == "" {
+		return nil, status.Error(codes.InvalidArgument, "project and service are required")
+	}
+	if strings.TrimSpace(req.ComposeContent) == "" {
+		return nil, status.Error(codes.InvalidArgument, "composeContent is required")
+	}
+
+	// Same gate as DeployCompose: reject invalid YAML and host networking, and
+	// drop host-published ports, before anything reaches the panel.
+	content, err := sanitizeCompose(req.ComposeContent)
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "invalid compose YAML: %v", err)
+	}
+
+	err = s.ep.Call(ctx, easypanel.ComposeRoute(easypanel.ProcUpdateSourceInline), map[string]any{
+		"projectName": req.Project,
+		"serviceName": req.Service,
+		"content":     content,
+	}, nil)
+	if err != nil {
+		// The panel answers NOT_FOUND both for a missing service and for one that
+		// is not a compose service, since each type only sees its own.
+		if easypanel.IsNotFound(err) {
+			return nil, status.Errorf(codes.NotFound,
+				"no compose service %q in project %q: use DeployCompose to create it, and check the service type if it already exists",
+				req.Service, req.Project)
+		}
+		return nil, fmt.Errorf("set compose: %w", err)
+	}
+
+	// Stored content only takes effect on deploy. Callers batching several edits
+	// can skip it and deploy once at the end.
+	if req.SkipDeploy {
+		return &pb.UpdateComposeSourceResponse{Deployed: false, Status: "stored"}, nil
+	}
+
+	if err := s.redeployCompose(ctx, req.Project, req.Service); err != nil {
+		return nil, fmt.Errorf("deploy: %w", err)
+	}
+
+	return &pb.UpdateComposeSourceResponse{Deployed: true, Status: "deploying"}, nil
 }
 
 func (s *PaaSServer) DestroyService(ctx context.Context, req *pb.DestroyServiceRequest) (*pb.DestroyServiceResponse, error) {

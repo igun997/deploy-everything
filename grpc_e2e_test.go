@@ -548,3 +548,127 @@ func TestGRPC_RuntimeStatusAndLogs(t *testing.T) {
 	}
 	t.Log("  ✓ env redacted by default, returned with include_env")
 }
+
+// TestGRPC_UpdateComposeSourceE2E covers the gap DeployCompose leaves: replacing
+// the compose content of a service that already exists. DeployCompose calls
+// createService first, which the panel rejects with "Service already exists."
+func TestGRPC_UpdateComposeSourceE2E(t *testing.T) {
+	client, cleanup := startTestServer(t)
+	defer cleanup()
+
+	ctx := authCtx()
+	project := "pods"
+	service := "update-src-e2e"
+
+	client.DestroyService(ctx, &pb.DestroyServiceRequest{
+		Project: project, Service: service, ServiceType: "compose",
+	})
+	defer client.DestroyService(ctx, &pb.DestroyServiceRequest{
+		Project: project, Service: service, ServiceType: "compose",
+	})
+
+	// A missing service must not look like a transport failure.
+	t.Log("Step 1: UpdateComposeSource on a service that does not exist")
+	_, err := client.UpdateComposeSource(ctx, &pb.UpdateComposeSourceRequest{
+		Project: project, Service: service,
+		ComposeContent: "services:\n  web:\n    image: nginx:alpine\n",
+	})
+	if grpcstatus.Code(err) != codes.NotFound {
+		t.Fatalf("want NotFound before the service exists, got %v", err)
+	}
+	t.Logf("  ✓ %v", err)
+
+	t.Log("Step 2: DeployCompose to create it")
+	if _, err := client.DeployCompose(ctx, &pb.DeployComposeRequest{
+		Project: project, Service: service,
+		ComposeContent: "services:\n  web:\n    image: nginx:alpine\n    expose:\n      - \"80\"\n",
+	}); err != nil {
+		t.Fatalf("DeployCompose: %v", err)
+	}
+	t.Log("  ✓ created")
+
+	// DeployCompose cannot be reused to update: prove the failure this RPC fixes.
+	t.Log("Step 3: DeployCompose again must fail on the existing service")
+	if _, err := client.DeployCompose(ctx, &pb.DeployComposeRequest{
+		Project: project, Service: service,
+		ComposeContent: "services:\n  web:\n    image: nginx:alpine\n",
+	}); err == nil {
+		t.Fatal("want DeployCompose to reject an existing service")
+	} else if !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("want \"already exists\", got %v", err)
+	}
+	t.Log("  ✓ rejected as expected")
+
+	// Host ports must still be stripped, expose kept, content replaced verbatim.
+	updated := `services:
+  web:
+    image: httpd:alpine
+    ports:
+      - "8080:80"
+    expose:
+      - "80"
+    environment:
+      UPDATED_MARKER: update-src-e2e-ok
+`
+	t.Log("Step 4: UpdateComposeSource replaces the content")
+	resp, err := client.UpdateComposeSource(ctx, &pb.UpdateComposeSourceRequest{
+		Project: project, Service: service, ComposeContent: updated,
+	})
+	if err != nil {
+		t.Fatalf("UpdateComposeSource: %v", err)
+	}
+	if !resp.Deployed {
+		t.Errorf("want deployed=true, got %v (status=%q)", resp.Deployed, resp.Status)
+	}
+	t.Logf("  ✓ deployed=%v status=%s", resp.Deployed, resp.Status)
+
+	// GetServiceStatus does not expose compose source, so read it from the panel.
+	t.Log("Step 5: verify stored content")
+	stored := composeSource(t, project, service)
+	if !strings.Contains(stored, "update-src-e2e-ok") {
+		t.Errorf("  ✗ new content not stored, source=%q", stored)
+	}
+	if !strings.Contains(stored, "httpd:alpine") {
+		t.Errorf("  ✗ image not replaced, source=%q", stored)
+	}
+	if strings.Contains(stored, "8080:80") {
+		t.Errorf("  ✗ host ports survived sanitizing, source=%q", stored)
+	}
+	t.Log("  ✓ content replaced, host ports stripped")
+
+	t.Log("Step 6: skipDeploy stores without deploying")
+	resp, err = client.UpdateComposeSource(ctx, &pb.UpdateComposeSourceRequest{
+		Project: project, Service: service,
+		ComposeContent: "services:\n  web:\n    image: nginx:alpine\n    expose:\n      - \"80\"\n",
+		SkipDeploy:     true,
+	})
+	if err != nil {
+		t.Fatalf("UpdateComposeSource(skipDeploy): %v", err)
+	}
+	if resp.Deployed || resp.Status != "stored" {
+		t.Errorf("want deployed=false status=stored, got %v/%q", resp.Deployed, resp.Status)
+	}
+	stored = composeSource(t, project, service)
+	if !strings.Contains(stored, "nginx:alpine") || strings.Contains(stored, "httpd:alpine") {
+		t.Errorf("skipDeploy did not persist the replacement source: %q", stored)
+	}
+	t.Log("  ✓ stored without deploy")
+}
+
+// composeSource reads the compose content the panel has stored for a service.
+func composeSource(t *testing.T, project, service string) string {
+	t.Helper()
+	ep := easypanel.NewClient(os.Getenv("EASYPANEL_ENDPOINT"), os.Getenv("EASYPANEL_API_KEY"))
+	var resp easypanel.Response[struct {
+		Source struct {
+			Content string `json:"content"`
+		} `json:"source"`
+	}]
+	if err := ep.Call(context.Background(), easypanel.ComposeRoute(easypanel.ProcInspectService), map[string]string{
+		"projectName": project,
+		"serviceName": service,
+	}, &resp); err != nil {
+		t.Fatalf("inspect compose source: %v", err)
+	}
+	return resp.JSON.Source.Content
+}

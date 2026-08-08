@@ -13,7 +13,7 @@ A Go toolkit for managing [Easypanel](https://easypanel.io) deployments — both
 ┌──────────────────▼──────────────────────────────────┐
 │  gRPC PaaS Server (cmd/grpc-server)                 │
 │  • Auth interceptor (constant-time token compare)   │
-│  • 16 RPC methods                                   │
+│  • 17 RPC methods                                   │
 │  • Compose port sanitization                        │
 │  • Auto-domain provisioning                         │
 └──────────────────┬──────────────────────────────────┘
@@ -31,7 +31,7 @@ A Go toolkit for managing [Easypanel](https://easypanel.io) deployments — both
 - **CLI** — Direct Easypanel tRPC control (projects, services, domains, users, certs, settings)
 - **gRPC Server** — Multi-tenant PaaS adapter with bearer token authentication
 - **Container Deployments** — Deploy Docker images with auto-assigned domains
-- **Compose Stacks** — Deploy docker-compose with per-service domain routing (ports auto-stripped for security)
+- **Compose Stacks** — Deploy docker-compose with per-service domain routing (ports auto-stripped for security), and replace the content of a live stack in place
 - **Domain Management** — Default subdomains + custom domains with HTTPS
 - **Lifecycle Control** — Start, stop, restart, scale, update env/resources
 - **Resource Limits** — CPU and memory constraints per service
@@ -118,7 +118,7 @@ export EASYPANEL_ENDPOINT EASYPANEL_API_KEY
 ./deploy-everything services set-dockerfile <project> <service> '<Dockerfile content>'
 
 # Compose sources (save, then automatically redeploy)
-./deploy-everything services set-source-inline <project> <service> docker-compose.yml '<compose content>'
+./deploy-everything services set-source-inline <project> <service> '<compose content>'
 ./deploy-everything services set-source-git-compose <project> <service> <repo> <ref> docker-compose.yml [--root-path /]
 
 # Logs
@@ -180,7 +180,8 @@ Tokens are configured via `GRPC_AUTH_TOKENS` (comma-separated). Tokens grant pan
 | Method | Description |
 |--------|-------------|
 | `DeployContainer` | Deploy Docker image → create service + set image + env + deploy + auto-domain |
-| `DeployCompose` | Deploy docker-compose stack (strips `ports:`, routes via `composeService`) |
+| `DeployCompose` | Create and deploy a docker-compose stack (strips `ports:`, routes via `composeService`). Fails if the service already exists |
+| `UpdateComposeSource` | Replace the compose content of an existing compose service, then redeploy. Set `skip_deploy` to store without deploying |
 | `DestroyService` | Remove service and all associated domains |
 | `GetServiceStatus` | Service config (name, type, image, env, domains, deploy URL) plus runtime state (`status`, running containers, compose sub-services). Env values are redacted unless `include_env` is set |
 | `ListServices` | All services in a project |
@@ -232,6 +233,33 @@ grpcurl -plaintext -H "authorization: your-token" -d '{
   ]
 }' localhost:50051 paas.PaaS/DeployCompose
 ```
+
+#### Update an existing compose stack
+
+`DeployCompose` creates: it calls the panel's `createService` first, so it fails with
+`create compose: [BAD_REQUEST] Service already exists.` on a service that is already
+there. Use `UpdateComposeSource` to replace the content of a live stack.
+
+```bash
+grpcurl -plaintext -H "authorization: your-token" -d '{
+  "project": "myproject",
+  "service": "stack",
+  "composeContent": "services:\n  web:\n    image: wordpress:6.5\n    expose:\n      - \"80\"\n"
+}' localhost:50051 paas.PaaS/UpdateComposeSource
+```
+
+```json
+{
+  "deployed": true,
+  "status": "deploying"
+}
+```
+
+The content fully replaces what was stored, and goes through the same gate as
+`DeployCompose`: invalid YAML and `network_mode: host` are rejected, host-published
+`ports:` are stripped, `expose:` is kept. Set `"skipDeploy": true` to store the
+content without redeploying, then deploy once after a batch of edits. A service that
+does not exist, or exists under another type, returns `NotFound`.
 
 #### Add a custom domain
 
@@ -506,11 +534,11 @@ One `Dockerfile`, two final stages, both distroless + static (`CGO_ENABLED=0`), 
 ```bash
 # Run the gRPC server
 docker run --rm -p 50051:50051 --env-file .env \
-  ghcr.io/igun997/deploy-everything:0.1.0
+  ghcr.io/igun997/deploy-everything:0.2.0
 
 # Run a CLI command
 docker run --rm --env-file .env \
-  ghcr.io/igun997/deploy-everything-cli:0.1.0 projects list
+  ghcr.io/igun997/deploy-everything-cli:0.2.0 projects list
 
 # Bleeding edge (current master)
 docker run --rm --env-file .env \
@@ -531,13 +559,13 @@ docker run --rm --env-file .env \
 | Git event | Image tags |
 |-----------|-----------|
 | push/merge to `master` | `dev`, `dev-<short-sha>` |
-| tag `v0.1.0` | `0.1.0`, `0.1`, `0`, `latest` |
+| tag `v0.2.0` | `0.2.0`, `0.2`, `0`, `latest` |
 | tag `v1.2.3` | `1.2.3`, `1.2`, `1`, `latest` |
 | pre-release tag `v1.2.3-rc1` | `1.2.3-rc1` only (no `latest`, no `1.2`/`1`) |
 
 So `:dev` always points at the current `master`, `:latest` always points at the newest stable release.
 
-The leading `v` is stripped from image tags: git tag `v0.1.0` produces image tag `0.1.0`. The binaries still report the full `v0.1.0` from `version`.
+The leading `v` is stripped from image tags: git tag `v0.2.0` produces image tag `0.2.0`. The binaries still report the full `v0.2.0` from `version`.
 
 ### Cutting a release
 

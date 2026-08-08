@@ -19,22 +19,23 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	PaaS_DeployContainer_FullMethodName  = "/paas.PaaS/DeployContainer"
-	PaaS_DeployCompose_FullMethodName    = "/paas.PaaS/DeployCompose"
-	PaaS_DestroyService_FullMethodName   = "/paas.PaaS/DestroyService"
-	PaaS_GetServiceStatus_FullMethodName = "/paas.PaaS/GetServiceStatus"
-	PaaS_ListServices_FullMethodName     = "/paas.PaaS/ListServices"
-	PaaS_AddDomain_FullMethodName        = "/paas.PaaS/AddDomain"
-	PaaS_RemoveDomain_FullMethodName     = "/paas.PaaS/RemoveDomain"
-	PaaS_ListDomains_FullMethodName      = "/paas.PaaS/ListDomains"
-	PaaS_UpdateEnv_FullMethodName        = "/paas.PaaS/UpdateEnv"
-	PaaS_RestartService_FullMethodName   = "/paas.PaaS/RestartService"
-	PaaS_StopService_FullMethodName      = "/paas.PaaS/StopService"
-	PaaS_StartService_FullMethodName     = "/paas.PaaS/StartService"
-	PaaS_GetLogs_FullMethodName          = "/paas.PaaS/GetLogs"
-	PaaS_ScaleService_FullMethodName     = "/paas.PaaS/ScaleService"
-	PaaS_UpdateResources_FullMethodName  = "/paas.PaaS/UpdateResources"
-	PaaS_UpdateDeploy_FullMethodName     = "/paas.PaaS/UpdateDeploy"
+	PaaS_DeployContainer_FullMethodName     = "/paas.PaaS/DeployContainer"
+	PaaS_DeployCompose_FullMethodName       = "/paas.PaaS/DeployCompose"
+	PaaS_UpdateComposeSource_FullMethodName = "/paas.PaaS/UpdateComposeSource"
+	PaaS_DestroyService_FullMethodName      = "/paas.PaaS/DestroyService"
+	PaaS_GetServiceStatus_FullMethodName    = "/paas.PaaS/GetServiceStatus"
+	PaaS_ListServices_FullMethodName        = "/paas.PaaS/ListServices"
+	PaaS_AddDomain_FullMethodName           = "/paas.PaaS/AddDomain"
+	PaaS_RemoveDomain_FullMethodName        = "/paas.PaaS/RemoveDomain"
+	PaaS_ListDomains_FullMethodName         = "/paas.PaaS/ListDomains"
+	PaaS_UpdateEnv_FullMethodName           = "/paas.PaaS/UpdateEnv"
+	PaaS_RestartService_FullMethodName      = "/paas.PaaS/RestartService"
+	PaaS_StopService_FullMethodName         = "/paas.PaaS/StopService"
+	PaaS_StartService_FullMethodName        = "/paas.PaaS/StartService"
+	PaaS_GetLogs_FullMethodName             = "/paas.PaaS/GetLogs"
+	PaaS_ScaleService_FullMethodName        = "/paas.PaaS/ScaleService"
+	PaaS_UpdateResources_FullMethodName     = "/paas.PaaS/UpdateResources"
+	PaaS_UpdateDeploy_FullMethodName        = "/paas.PaaS/UpdateDeploy"
 )
 
 // PaaSClient is the client API for PaaS service.
@@ -47,6 +48,8 @@ type PaaSClient interface {
 	DeployContainer(ctx context.Context, in *DeployContainerRequest, opts ...grpc.CallOption) (*DeployContainerResponse, error)
 	// Deploy a full stack from docker-compose content
 	DeployCompose(ctx context.Context, in *DeployComposeRequest, opts ...grpc.CallOption) (*DeployComposeResponse, error)
+	// Replace the compose content of an existing compose service
+	UpdateComposeSource(ctx context.Context, in *UpdateComposeSourceRequest, opts ...grpc.CallOption) (*UpdateComposeSourceResponse, error)
 	// Destroy a deployed service
 	DestroyService(ctx context.Context, in *DestroyServiceRequest, opts ...grpc.CallOption) (*DestroyServiceResponse, error)
 	// Get service status and info
@@ -99,6 +102,16 @@ func (c *paaSClient) DeployCompose(ctx context.Context, in *DeployComposeRequest
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(DeployComposeResponse)
 	err := c.cc.Invoke(ctx, PaaS_DeployCompose_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *paaSClient) UpdateComposeSource(ctx context.Context, in *UpdateComposeSourceRequest, opts ...grpc.CallOption) (*UpdateComposeSourceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpdateComposeSourceResponse)
+	err := c.cc.Invoke(ctx, PaaS_UpdateComposeSource_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -255,6 +268,8 @@ type PaaSServer interface {
 	DeployContainer(context.Context, *DeployContainerRequest) (*DeployContainerResponse, error)
 	// Deploy a full stack from docker-compose content
 	DeployCompose(context.Context, *DeployComposeRequest) (*DeployComposeResponse, error)
+	// Replace the compose content of an existing compose service
+	UpdateComposeSource(context.Context, *UpdateComposeSourceRequest) (*UpdateComposeSourceResponse, error)
 	// Destroy a deployed service
 	DestroyService(context.Context, *DestroyServiceRequest) (*DestroyServiceResponse, error)
 	// Get service status and info
@@ -298,6 +313,9 @@ func (UnimplementedPaaSServer) DeployContainer(context.Context, *DeployContainer
 }
 func (UnimplementedPaaSServer) DeployCompose(context.Context, *DeployComposeRequest) (*DeployComposeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeployCompose not implemented")
+}
+func (UnimplementedPaaSServer) UpdateComposeSource(context.Context, *UpdateComposeSourceRequest) (*UpdateComposeSourceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateComposeSource not implemented")
 }
 func (UnimplementedPaaSServer) DestroyService(context.Context, *DestroyServiceRequest) (*DestroyServiceResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DestroyService not implemented")
@@ -394,6 +412,24 @@ func _PaaS_DeployCompose_Handler(srv interface{}, ctx context.Context, dec func(
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(PaaSServer).DeployCompose(ctx, req.(*DeployComposeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PaaS_UpdateComposeSource_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateComposeSourceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PaaSServer).UpdateComposeSource(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PaaS_UpdateComposeSource_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PaaSServer).UpdateComposeSource(ctx, req.(*UpdateComposeSourceRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -664,6 +700,10 @@ var PaaS_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeployCompose",
 			Handler:    _PaaS_DeployCompose_Handler,
+		},
+		{
+			MethodName: "UpdateComposeSource",
+			Handler:    _PaaS_UpdateComposeSource_Handler,
 		},
 		{
 			MethodName: "DestroyService",

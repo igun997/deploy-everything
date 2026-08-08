@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
@@ -678,26 +679,37 @@ func rawJSONText(raw json.RawMessage) string {
 // --- Compose-specific ---
 
 var servicesSetSourceInlineCmd = &cobra.Command{
-	Use:   "set-source-inline [project] [service] [compose-file] [compose-content]",
+	Use:   "set-source-inline [project] [service] [compose-content]",
 	Short: "Set inline compose content (compose type)",
-	Args:  cobra.ExactArgs(4),
+	Long: "Set inline compose content (compose type).\n\n" +
+		"A 4-argument form [project] [service] [compose-file] [compose-content] is still\n" +
+		"accepted for compatibility. The panel schema has no compose-file field, so that\n" +
+		"argument is ignored.",
+	Args: cobra.RangeArgs(3, 4),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		project, service := args[0], args[1]
+		content := args[2]
+		if len(args) == 4 {
+			// Legacy positional compose-file, dropped by the panel's zod schema.
+			content = args[3]
+			fmt.Fprintln(os.Stderr, "warning: the compose-file argument is ignored; the panel accepts only projectName, serviceName and content")
+		}
+
 		c := newPanelClient()
 		input := map[string]any{
-			"projectName": args[0],
-			"serviceName": args[1],
-			"composeFile": args[2],
+			"projectName": project,
+			"serviceName": service,
 			// Panel schema calls this field "content", not "composeContent".
-			"content": args[3],
+			"content": content,
 		}
 		err := c.call(context.Background(), "/api/trpc/services.compose.updateSourceInline", input, nil)
 		if err != nil {
 			return err
 		}
-		if err := redeployAfterConfig(c, args[0], args[1], "compose"); err != nil {
+		if err := redeployAfterConfig(c, project, service, "compose"); err != nil {
 			return fmt.Errorf("apply inline source: %w", err)
 		}
-		fmt.Printf("Inline source set and deployed: %s/%s\n", args[0], args[1])
+		fmt.Printf("Inline source set and deployed: %s/%s\n", project, service)
 		return nil
 	},
 }

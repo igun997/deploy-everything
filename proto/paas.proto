@@ -12,6 +12,9 @@ service PaaS {
   // Deploy a full stack from docker-compose content
   rpc DeployCompose(DeployComposeRequest) returns (DeployComposeResponse);
 
+  // Replace the compose content of an existing compose service
+  rpc UpdateComposeSource(UpdateComposeSourceRequest) returns (UpdateComposeSourceResponse);
+
   // Destroy a deployed service
   rpc DestroyService(DestroyServiceRequest) returns (DestroyServiceResponse);
 
@@ -101,6 +104,20 @@ message DomainMapping {
   string compose_service = 1;
   string domain = 2;
   int32 port = 3;
+}
+
+// --- Update Compose Source ---
+
+message UpdateComposeSourceRequest {
+  string project = 1;
+  string service = 2;
+  string compose_content = 3;  // full replacement docker-compose.yml content
+  bool skip_deploy = 4;        // store the new content without redeploying
+}
+
+message UpdateComposeSourceResponse {
+  bool deployed = 1;  // false when skip_deploy was set
+  string status = 2;
 }
 
 // --- Destroy ---
